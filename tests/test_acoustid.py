@@ -228,9 +228,15 @@ class TestDataHandlerCheck(unittest.TestCase):
         self.assertFalse(any("APPKEY" in line or "USERKEY" in line for line in logs.output))
 
     def test_settings_masked_and_blank_keeps(self):
-        with mock.patch.object(LidaTube.socketio, "emit") as emit, mock.patch.object(LidaTube, "request", create=True):
-            self.h.load_settings()
-        sent = emit.call_args.args[1]
+        # load_settings replies to request.sid, so drive it through a real Socket.IO test client.
+        client = LidaTube.socketio.test_client(LidaTube.app)
+        client.emit("load_settings")
+        events = [e for e in client.get_received() if e["name"] == "settings_loaded"]
+        client.disconnect()
+        self.assertEqual(len(events), 1)
+        sent = events[0]["args"][0]
+        self.assertNotIn("APPKEY", json.dumps(sent))
+        self.assertNotIn("USERKEY", json.dumps(sent))
         self.assertEqual(sent["acoustid_app_key"], LidaTube.SECRET_MASK)
         self.assertEqual(sent["acoustid_user_key"], LidaTube.SECRET_MASK)
         base = {"lidarr_address": self.h.lidarr_address, "lidarr_api_key": self.h.lidarr_api_key, "sleep_interval": 0, "minimum_match_ratio": 90, "sync_schedule": ""}
