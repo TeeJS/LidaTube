@@ -22,6 +22,8 @@ const sync_schedule = document.getElementById("sync-schedule");
 const minimum_match_ratio = document.getElementById("minimum-match-ratio");
 const bandcamp_fallback = document.getElementById("bandcamp-fallback");
 const strict_matching = document.getElementById("strict-matching");
+const acoustid_app_key = document.getElementById("acoustid-app-key");
+const acoustid_user_key = document.getElementById("acoustid-user-key");
 var socket = io();
 
 lidarr_progress_bar.style.width = "0%";
@@ -106,6 +108,8 @@ config_modal.addEventListener('show.bs.modal', function (event) {
         minimum_match_ratio.value = settings.minimum_match_ratio;
         bandcamp_fallback.checked = settings.bandcamp_fallback;
         strict_matching.checked = settings.strict_matching;
+        acoustid_app_key.value = settings.acoustid_app_key;
+        acoustid_user_key.value = settings.acoustid_user_key;
         socket.off("settings_loaded", handle_settings_loaded);
     }
     socket.on("settings_loaded", handle_settings_loaded);
@@ -119,7 +123,9 @@ save_changes_button.addEventListener("click", () => {
         "sync_schedule": sync_schedule.value,
         "minimum_match_ratio": minimum_match_ratio.value,
         "bandcamp_fallback": bandcamp_fallback.checked,
-        "strict_matching": strict_matching.checked
+        "strict_matching": strict_matching.checked,
+        "acoustid_app_key": acoustid_app_key.value,
+        "acoustid_user_key": acoustid_user_key.value
     });
     save_message.style.display = "block";
     setTimeout(function () {

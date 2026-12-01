@@ -15,6 +15,7 @@ import re
 from thefuzz import fuzz
 import _matcher
 import _backoff
+import _acoustid
 import _general
 import tempfile
 
@@ -22,10 +23,25 @@ BANDCAMP_SEARCH_URL = "https://bandcamp.com/api/bcsearch_public_api/1/autocomple
 # Strict matching length tolerances (charter section D): a starting point, checked on real albums before merge.
 STRICT_TOLERANCE_SECONDS = 8
 STRICT_TOLERANCE_VIDEO_SECONDS = 15
+# Shown in Settings instead of a stored key; saving it back keeps the stored key.
+SECRET_MASK = "****"
 # Bandcamp serves a "Client Challenge" page when a browser User-Agent arrives with a non-browser
 # TLS fingerprint, and yt-dlp then needs curl_cffi impersonation. An honest, non-browser
 # User-Agent gets the normal page, so all Bandcamp requests identify as LidaTube.
 BANDCAMP_HEADERS = {"User-Agent": "LidaTube (+https://github.com/TeeJS/LidaTube)"}
+
+
+def _result_link(item):
+    """The link a search result would be saved as (YouTube Music, YTS, YTDLP or Bandcamp)."""
+    if item.get("videoId"):
+        return f'https://www.youtube.com/watch?v={item["videoId"]}'
+    return item.get("link") or item.get("webpage_url") or item.get("original_url") or ""
+
+
+def _link_key(link):
+    """YouTube links compare by video ID, others by the full link."""
+    match = re.search(r"(?:v=|youtu\.be/)([A-Za-z0-9_-]{11})", link or "")
+    return f"youtube:{match.group(1)}" if match else (link or "")
 
 
 class DataHandler:
@@ -52,6 +68,9 @@ class DataHandler:
         # row anywhere stop the run. Bandcamp has its own session: giving up there only skips Bandcamp for that album.
         self.youtube_backoff = _backoff.BackoffSession(self.ytdlp_stop_event, self.general_logger, "YouTube is blocking LidaTube")
         self.bandcamp_backoff = _backoff.BackoffSession(self.ytdlp_stop_event, self.general_logger, "Bandcamp is refusing requests")
+        # AcoustID has its own session: giving up only leaves files unverified, it never stops the run.
+        self.acoustid_backoff = _backoff.BackoffSession(self.ytdlp_stop_event, self.general_logger, "AcoustID is refusing lookups")
+        self.rejected_links_lock = threading.Lock()
 
         self.ytdlp_in_progress_flag = False
         self.index = 0
@@ -66,6 +85,9 @@ class DataHandler:
 
         full_cookies_path = os.path.join(self.config_folder, "cookies.txt")
         self.cookies_path = full_cookies_path if os.path.exists(full_cookies_path) else None
+
+        self.rejected_links_file = os.path.join(self.config_folder, "rejected_links.json")
+        self.rejected_links = self._load_rejected_links()
 
         self.load_environ_or_config_settings()
 
@@ -86,6 +108,8 @@ class DataHandler:
             "attempt_lidarr_import": False,
             "bandcamp_fallback": False,
             "strict_matching": True,
+            "acoustid_app_key": "",
+            "acoustid_user_key": "",
         }
 
         # Load settings from environmental variables (which take precedence) over the configuration file.
@@ -113,6 +137,8 @@ class DataHandler:
         self.bandcamp_fallback = bandcamp_fallback.lower() == "true" if bandcamp_fallback != "" else ""
         strict_matching = os.environ.get("strict_matching", "")
         self.strict_matching = strict_matching.lower() == "true" if strict_matching != "" else ""
+        self.acoustid_app_key = os.environ.get("acoustid_app_key", "")
+        self.acoustid_user_key = os.environ.get("acoustid_user_key", "")
 
         # Load variables from the configuration file if not set by environmental variables.
         try:
@@ -159,6 +185,8 @@ class DataHandler:
                         "attempt_lidarr_import": self.attempt_lidarr_import,
                         "bandcamp_fallback": self.bandcamp_fallback,
                         "strict_matching": self.strict_matching,
+                        "acoustid_app_key": self.acoustid_app_key,
+                        "acoustid_user_key": self.acoustid_user_key,
                     },
                     json_file,
                     indent=4,
@@ -400,6 +428,7 @@ class DataHandler:
     def master_queue(self):
         self.youtube_backoff.success()
         self.bandcamp_backoff.success()
+        self.acoustid_backoff.success()
         try:
             while not self.ytdlp_stop_event.is_set() and self.index < len(self.ytdlp_items):
                 self.ytdlp_status = "running"
@@ -444,6 +473,7 @@ class DataHandler:
             grabbed_count = 0
             existing_count = 0
             error_count = 0
+            rejected_count = 0
             source_counts = {"youtube": 0, "bandcamp": 0}
             song_links = [x for x in req_album["missing_tracks"] if x["link"] != ""]
             total_req = len(song_links)
@@ -499,11 +529,14 @@ class DataHandler:
                             yt_downloader = yt_dlp.YoutubeDL(ydl_opts)
                             yt_downloader.download([link])
                             self.general_logger.warning(f"DL Complete : {link}")
-                            _general.add_metadata(self.general_logger, song, req_album, full_file_path_with_ext)
-                            grabbed_count += 1
-                            self._count_link_source(source_counts, song)
-                            if self.attempt_lidarr_import:
-                                self.attempt_lidarr_song_import(req_album, song, f"{artist_str} - {album_name} - {track_number} - {title_str}.{self.preferred_codec}")
+                            if self._acoustid_check(song, req_album, full_file_path_with_ext) == _acoustid.REJECT:
+                                rejected_count += 1
+                            else:
+                                _general.add_metadata(self.general_logger, song, req_album, full_file_path_with_ext)
+                                grabbed_count += 1
+                                self._count_link_source(source_counts, song)
+                                if self.attempt_lidarr_import:
+                                    self.attempt_lidarr_song_import(req_album, song, f"{artist_str} - {album_name} - {track_number} - {title_str}.{self.preferred_codec}")
 
                             self.ytdlp_stop_event.wait(self.sleep_interval)
                             if self.ytdlp_stop_event.is_set():
@@ -516,7 +549,7 @@ class DataHandler:
                         finally:
                             temp_dir.cleanup()
 
-                song_processed_count = grabbed_count + error_count + existing_count
+                song_processed_count = grabbed_count + error_count + existing_count + rejected_count
                 req_album["status"] = f"Processed: {song_processed_count} of {total_req}"
                 self.percent_completion = 100 * (self.index / len(self.ytdlp_items)) if self.ytdlp_items else 0
                 socketio.emit("ytdlp_update", {"status": self.ytdlp_status, "data": self.ytdlp_items, "percent_completion": self.percent_completion})
@@ -532,7 +565,7 @@ class DataHandler:
                     req_album["status"] = "Download Failed"
                 else:
                     req_album["status"] = "Partially Complete"
-            req_album["status"] += self._source_summary(source_counts)
+            req_album["status"] += self._source_summary(source_counts, rejected_count)
 
         except _backoff.BackoffStopped:
             req_album["status"] = "Download Stopped"
@@ -558,10 +591,76 @@ class DataHandler:
         if source in source_counts:
             source_counts[source] += 1
 
-    def _source_summary(self, source_counts):
+    def _source_summary(self, source_counts, rejected_count=0):
         labels = {"youtube": "YouTube", "bandcamp": "Bandcamp"}
         parts = [f"{labels[source]} {count}" for source, count in source_counts.items() if count > 0]
+        if rejected_count:
+            parts.append(f"rejected {rejected_count}")
         return f" ({', '.join(parts)})" if parts else ""
+
+    def _acoustid_check(self, song, req_album, file_path):
+        """AcoustID check (charter section F). Returns pass, reject or unverified. A reject deletes the file."""
+        if not (self.acoustid_app_key and self.acoustid_user_key):
+            return _acoustid.UNVERIFIED
+        label = f'{req_album["artist"]} - {song["track_title"]}'
+        try:
+            duration, fp = _acoustid.fingerprint(file_path)
+            client = _acoustid.Client(self.acoustid_app_key, self.acoustid_user_key)
+            results = self.acoustid_backoff.run(client.lookup, duration, fp)
+            result = _acoustid.verdict(results, song.get("recording_id", ""), song["track_title"], req_album["artist"])
+        except _acoustid.UserKeyRequired:
+            self.general_logger.error(f"AcoustID needs a User key. Kept unverified: {label}")
+            return _acoustid.UNVERIFIED
+        except _backoff.BackoffStopped:
+            raise
+        except _backoff.BackoffExhausted:
+            self.general_logger.error(f"AcoustID is refusing lookups. Kept unverified: {label}")
+            return _acoustid.UNVERIFIED
+        except Exception as e:
+            # Never log the exception's request details: keys travel in the POST body.
+            self.general_logger.error(f"AcoustID check failed ({type(e).__name__}). Kept unverified: {label}")
+            return _acoustid.UNVERIFIED
+
+        if result == _acoustid.REJECT:
+            try:
+                os.remove(file_path)
+            except OSError as e:
+                self.general_logger.error(f"Could not delete rejected file {file_path}: {e}")
+            self._remember_rejected(song)
+            self.general_logger.warning(f'Rejected by AcoustID: {label} ({song["link"]})')
+        elif result == _acoustid.PASS:
+            self.general_logger.warning(f"AcoustID verified: {label}")
+        else:
+            self.general_logger.warning(f"AcoustID unverified (kept): {label}")
+        return result
+
+    def _load_rejected_links(self):
+        try:
+            if os.path.exists(self.rejected_links_file):
+                with open(self.rejected_links_file, "r") as json_file:
+                    data = json.load(json_file)
+                return {str(k): list(v) for k, v in data.items()}
+        except Exception as e:
+            self.general_logger.error(f"Error loading rejected links: {str(e)}")
+        return {}
+
+    def _remember_rejected(self, song):
+        with self.rejected_links_lock:
+            links = self.rejected_links.setdefault(str(song["track_id"]), [])
+            key = _link_key(song["link"])
+            if key not in links:
+                links.append(key)
+            try:
+                tmp_path = f"{self.rejected_links_file}.tmp"
+                with open(tmp_path, "w") as json_file:
+                    json.dump(self.rejected_links, json_file, indent=4)
+                os.replace(tmp_path, self.rejected_links_file)
+            except Exception as e:
+                self.general_logger.error(f"Error saving rejected links: {str(e)}")
+
+    def _is_rejected(self, missing_track, link):
+        rejected = self.rejected_links.get(str(missing_track.get("track_id")))
+        return bool(rejected and link and _link_key(link) in rejected)
 
     def progress_callback(self, d):
         if self.ytdlp_stop_event.is_set():
@@ -666,7 +765,7 @@ class DataHandler:
                 missing_track_title = _general.string_cleaner(missing_track["track_title"])
                 for track in streamable_tracks:
                     track_title = track.get("track") or track.get("title") or ""
-                    if not self._strict_ok(missing_track, track_title, track.get("duration"), STRICT_TOLERANCE_SECONDS):
+                    if not self._strict_ok(missing_track, track_title, track.get("duration"), STRICT_TOLERANCE_SECONDS, track.get("webpage_url") or track.get("original_url")):
                         continue
                     if fuzz.ratio(_general.string_cleaner(track_title), missing_track_title) > 90:
                         missing_track["link"] = track.get("webpage_url") or track.get("original_url")
@@ -689,8 +788,11 @@ class DataHandler:
         response.raise_for_status()
         return response
 
-    def _strict_ok(self, missing_track, candidate_title, candidate_duration, tolerance_seconds):
-        """Strict matching (charter section D): reject other versions and wrong lengths."""
+    def _strict_ok(self, missing_track, candidate_title, candidate_duration, tolerance_seconds, candidate_link=""):
+        """Strict matching (charter section D): reject other versions and wrong lengths.
+        Links AcoustID rejected for this track (charter section F) are always skipped."""
+        if self._is_rejected(missing_track, candidate_link):
+            return False
         if not self.strict_matching:
             return True
         # Markers in the album name count as wanted too, so a live album accepts live tracks.
@@ -698,9 +800,9 @@ class DataHandler:
         return _matcher.candidate_ok(wanted_text, missing_track.get("duration_ms", 0), candidate_title, candidate_duration, tolerance_seconds)
 
     def _strict_filter(self, missing_track, search_results, tolerance_seconds):
-        if not self.strict_matching or not search_results:
+        if not search_results:
             return search_results
-        kept = [r for r in search_results if self._strict_ok(missing_track, r.get("title", ""), r.get("duration_seconds") or r.get("duration"), tolerance_seconds)]
+        kept = [r for r in search_results if self._strict_ok(missing_track, r.get("title", ""), r.get("duration_seconds") or r.get("duration"), tolerance_seconds, _result_link(r))]
         if len(kept) != len(search_results):
             self.general_logger.warning(f'Strict matching rejected {len(search_results) - len(kept)} of {len(search_results)} results for: {missing_track["artist"]} - {missing_track["track_title"]}')
         return kept
@@ -798,7 +900,7 @@ class DataHandler:
                     for missing_track in req_album["missing_tracks"]:
                         missing_track_title = _general.string_cleaner(missing_track["track_title"])
                         song_title = _general.string_cleaner(track["title"])
-                        if not self._strict_ok(missing_track, track["title"], track.get("duration_seconds"), STRICT_TOLERANCE_SECONDS):
+                        if not self._strict_ok(missing_track, track["title"], track.get("duration_seconds"), STRICT_TOLERANCE_SECONDS, _result_link(track)):
                             continue
                         if fuzz.ratio(song_title, missing_track_title) > 90:
                             missing_track["link"] = f'https://www.youtube.com/watch?v={track["videoId"]}'
@@ -817,7 +919,7 @@ class DataHandler:
                         for missing_track in req_album["missing_tracks"]:
                             missing_track_title = _general.string_cleaner(missing_track["track_title"])
                             song_title = _general.string_cleaner(track["title"])
-                            if not self._strict_ok(missing_track, track["title"], track.get("duration_seconds"), STRICT_TOLERANCE_SECONDS):
+                            if not self._strict_ok(missing_track, track["title"], track.get("duration_seconds"), STRICT_TOLERANCE_SECONDS, _result_link(track)):
                                 continue
                             if fuzz.ratio(song_title, missing_track_title) > 90:
                                 missing_track["link"] = f'https://www.youtube.com/watch?v={track["videoId"]}'
@@ -911,6 +1013,11 @@ class DataHandler:
             self.bandcamp_fallback = bandcamp_fallback_val is True or bandcamp_fallback_val == "true"
             strict_matching_val = data.get("strict_matching", self.strict_matching)
             self.strict_matching = strict_matching_val is True or strict_matching_val == "true"
+            # AcoustID keys: blank (or the mask) keeps the stored key, like the Lidarr key (charter A1/F).
+            for key in ("acoustid_app_key", "acoustid_user_key"):
+                value = (data.get(key) or "").strip()
+                if value and value != SECRET_MASK:
+                    setattr(self, key, value)
 
         except Exception as e:
             self.general_logger.error(f"Failed to update settings: {str(e)}")
@@ -940,6 +1047,8 @@ class DataHandler:
             "minimum_match_ratio": self.minimum_match_ratio,
             "bandcamp_fallback": self.bandcamp_fallback,
             "strict_matching": self.strict_matching,
+            "acoustid_app_key": SECRET_MASK if self.acoustid_app_key else "",
+            "acoustid_user_key": SECRET_MASK if self.acoustid_user_key else "",
         }
         socketio.emit("settings_loaded", data)
 
