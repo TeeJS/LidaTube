@@ -1,6 +1,6 @@
 # Charter: Bandcamp fallback for LidaTube
 
-Status: **revision 3, awaiting T.J.'s answers and go-ahead** · 2026-11-30 · Repo: TeeJS/LidaTube (fork of TheWicklowWolf/LidaTube)
+Status: **revision 3, all answers in, awaiting T.J.'s go-ahead to start coding** · 2026-11-30 · Repo: TeeJS/LidaTube (fork of TheWicklowWolf/LidaTube)
 
 Revision 2 adds the agent-room plan review (Ernie, Bert, Oscar) and the coordinator's rulings on open questions #50 and #56.
 
