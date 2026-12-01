@@ -927,14 +927,19 @@ class DataHandler:
 
     def update_settings(self, data):
         try:
-            self.lidarr_address = data["lidarr_address"]
+            if "lidarr_address" in data:
+                self.lidarr_address = data["lidarr_address"]
             # A1: blank key field leaves the stored key unchanged; mask is ignored.
-            api_key = data["lidarr_api_key"]
-            if api_key and api_key != SECRET_MASK:
-                self.lidarr_api_key = api_key
-            self.sleep_interval = float(data["sleep_interval"])
-            self.minimum_match_ratio = float(data["minimum_match_ratio"])
-            self.sync_schedule = self.parse_sync_schedule(data["sync_schedule"])
+            if "lidarr_api_key" in data:
+                api_key = data["lidarr_api_key"]
+                if api_key and api_key != SECRET_MASK:
+                    self.lidarr_api_key = api_key
+            if "sleep_interval" in data:
+                self.sleep_interval = float(data["sleep_interval"])
+            if "minimum_match_ratio" in data:
+                self.minimum_match_ratio = float(data["minimum_match_ratio"])
+            if "sync_schedule" in data:
+                self.sync_schedule = self.parse_sync_schedule(data["sync_schedule"])
             bandcamp_fallback_val = data.get("bandcamp_fallback", self.bandcamp_fallback)
             self.bandcamp_fallback = bandcamp_fallback_val is True or bandcamp_fallback_val == "true"
             strict_matching_val = data.get("strict_matching", self.strict_matching)
