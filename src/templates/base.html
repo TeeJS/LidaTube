@@ -156,7 +156,7 @@
           </div>
           <div class="form-group-modal my-3">
             <label for="lidarr-api-key">Lidarr API Key:</label>
-            <input type="text" class="form-control" id="lidarr-api-key" placeholder="Enter Lidarr API Key">
+            <input type="text" class="form-control" id="lidarr-api-key" placeholder="Saved, leave blank to keep">
           </div>
           <div class="form-group-modal my-3">
             <label for="sleep-interval">Sleep Interval (Seconds):</label>
@@ -176,6 +176,14 @@
               <input class="form-check-input" type="checkbox" id="bandcamp-fallback">
               <label class="form-check-label" for="bandcamp-fallback">Bandcamp Fallback</label>
             </div>
+          </div>
+          <div class="form-group-modal my-3">
+            <label for="cookies-upload">YouTube Cookies File:</label>
+            <div class="input-group">
+              <input type="file" class="form-control" id="cookies-upload" accept=".txt">
+              <button class="btn btn-primary" type="button" id="upload-cookies-btn">Upload</button>
+            </div>
+            <small class="form-text text-muted" id="cookies-status"></small>
           </div>
         </div>
         <div class="modal-footer">

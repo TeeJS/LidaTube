@@ -21,6 +21,9 @@ const sleep_interval = document.getElementById("sleep-interval");
 const sync_schedule = document.getElementById("sync-schedule");
 const minimum_match_ratio = document.getElementById("minimum-match-ratio");
 const bandcamp_fallback = document.getElementById("bandcamp-fallback");
+const cookies_upload = document.getElementById("cookies-upload");
+const upload_cookies_btn = document.getElementById("upload-cookies-btn");
+const cookies_status = document.getElementById("cookies-status");
 var socket = io();
 
 lidarr_progress_bar.style.width = "0%";
@@ -104,6 +107,11 @@ config_modal.addEventListener('show.bs.modal', function (event) {
         sync_schedule.value = settings.sync_schedule.join(', ');
         minimum_match_ratio.value = settings.minimum_match_ratio;
         bandcamp_fallback.checked = settings.bandcamp_fallback;
+        if (settings.cookies_uploaded) {
+            cookies_status.textContent = "Cookies file saved";
+            cookies_status.classList.add("text-success");
+            cookies_status.classList.remove("text-danger");
+        }
         socket.off("settings_loaded", handle_settings_loaded);
     }
     socket.on("settings_loaded", handle_settings_loaded);
@@ -122,6 +130,37 @@ save_changes_button.addEventListener("click", () => {
     setTimeout(function () {
         save_message.style.display = "none";
     }, 1000);
+});
+
+upload_cookies_btn.addEventListener('click', () => {
+    if (!cookies_upload.files || !cookies_upload.files[0]) {
+        cookies_status.textContent = "Please select a cookies file first";
+        cookies_status.classList.add("text-danger");
+        cookies_status.classList.remove("text-success");
+        return;
+    }
+    const formData = new FormData();
+    formData.append("cookies", cookies_upload.files[0]);
+    cookies_status.textContent = "Uploading...";
+    cookies_status.className = "form-text";
+    fetch("/upload_cookies", { method: "POST", body: formData })
+        .then(response => response.json())
+        .then(data => {
+            cookies_status.textContent = data.message;
+            if (data.status === "ok") {
+                cookies_status.classList.add("text-success");
+                cookies_status.classList.remove("text-danger");
+                cookies_upload.value = "";
+            } else {
+                cookies_status.classList.add("text-danger");
+                cookies_status.classList.remove("text-success");
+            }
+        })
+        .catch(err => {
+            cookies_status.textContent = "Upload failed: " + err.message;
+            cookies_status.classList.add("text-danger");
+            cookies_status.classList.remove("text-success");
+        });
 });
 
 start_ytdlp.addEventListener('click', function () {
@@ -203,8 +242,8 @@ socket.on("ytdlp_update", (response) => {
         var cell_item = row.insertCell(0);
         var cell_item_status = row.insertCell(1);
 
-        cell_item.innerHTML = `${entry.artist} - ${entry.album_name}`;
-        cell_item_status.innerHTML = entry.status;
+        cell_item.textContent = `${entry.artist} - ${entry.album_name}`;
+        cell_item_status.textContent = entry.status;
         cell_item_status.classList.add("text-center");
     });
     var percent_completion = response.percent_completion;
