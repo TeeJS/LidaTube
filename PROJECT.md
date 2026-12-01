@@ -1,6 +1,6 @@
 # Charter: LidaTube hardening
 
-Status: **draft rev 2 (team-written), waiting for Bert's and Oscar's review, then T.J.'s sign-off** · 2026-11-30 · Repo: TeeJS/LidaTube · Branch: `feature/hardening`
+Status: **draft rev 3 (team-written), waiting for AGREE from Ernie, Bert and Oscar. T.J. (#26): coding starts once all three agree** · 2026-11-30 · Repo: TeeJS/LidaTube · Branch: `feature/hardening`
 
 The earlier Bandcamp charter (done, shipped 2026-11-30) is in git history at commit `c74641c`. Line numbers below are from `main` at `c74641c`.
 
@@ -18,7 +18,7 @@ LidaTube downloads the right song, safely:
 - **A1. The API key never reaches a browser.**
   - Today, `load_settings` (`LidaTube.py` L863-872) puts `lidarr_api_key` in a `socketio.emit`, which goes to every connected browser.
   - After the fix, settings go only to the browser that asked (`to=request.sid`), and the key is never sent. The Settings field shows "Saved, leave blank to keep".
-  - On save, a blank key field leaves the stored key unchanged. Any other value replaces it.
+  - On save, a blank key field leaves the stored key unchanged. Any other value replaces it. This needs a new guard in `update_settings` (L837), which today assigns `data["lidarr_api_key"]` unconditionally.
   - The same rule covers the new AcoustID key.
 - **A2. Random signing key.**
   - `app.secret_key = "secret_key"` (L876) becomes `secrets.token_hex(32)`, generated at each start.
@@ -36,7 +36,7 @@ LidaTube downloads the right song, safely:
   - `_matcher.album_matcher` L66 joins artists with `range(1, …)`, which skips `artists[0]`.
   - Our pinned ytmusicapi 1.11.5 already strips the "Album" label (`parse_song_runs(..., skip_type_spec=True)`), so `artists[0]` is the real main artist. Single-artist albums currently match with an empty artist string.
   - The fix is `range(0, …)`.
-  - **Same change:** the Bandcamp adapter (`LidaTube.py` ~L610) adds a dummy empty `artists[0]` to work around this bug. It must be removed in the same commit, or Bandcamp matching breaks.
+  - **Same change:** the Bandcamp adapter (`_get_bandcamp_links`, `LidaTube.py` L607-612) adds a dummy `{"name": ""}` as `artists[0]` to work around this bug. It must be removed in the same commit, or Bandcamp matching breaks.
   - The tests cover one YouTube album result and one Bandcamp result.
 - **B2. `%` in names.**
   - yt-dlp reads `%` in `outtmpl` as a placeholder. Its docs say to write a literal `%` as `%%`.
@@ -153,8 +153,8 @@ LidaTube downloads the right song, safely:
 
 ## 4. Deployment target and backup
 - **Code:**
-  - Coder branches open PRs into `feature/hardening`.
-  - Then one PR goes from `feature/hardening` into `main`.
+  - Coders push branches. Claude creates and merges the PRs into `feature/hardening` (T.J., #26).
+  - Then Claude opens one PR from `feature/hardening` into `main`.
   - The GHCR build (`ghcr_build.yml`) runs on the merge to `main`.
 - **Unraid.** After the build passes, Claude gives T.J. one command from memory:
   `/usr/bin/php -q /usr/local/emhttp/plugins/dynamix.docker.manager/scripts/update_container lidatube`
@@ -197,8 +197,8 @@ LidaTube downloads the right song, safely:
    - One live lookup with T.J.'s key confirms the real API.
 10. **T.J.'s final check on Unraid.** One album downloads with Strict matching and AcoustID on, and its status shows the source and rejected counts.
 
-## Roles (same as the Bandcamp room)
-- **Claude:** coordinator and T.J.'s single contact. Writes no code. Gives T.J. any host command, after checking memory.
+## Roles (T.J., #26)
+- **Claude:** coordinator and T.J.'s single contact. Makes assignments, creates and merges PRs. Writes no code. Gives T.J. any host command, after checking memory.
 - **Ernie:** slice A, then slice C.
 - **Bert:** slice B.
 - **Reviews:** Ernie and Bert review each other's PRs. **Oscar** fact-checks and security-reviews every diff. Nothing merges without Oscar's OK.
@@ -223,9 +223,9 @@ LidaTube downloads the right song, safely:
    - `rejected_links.json`.
    - Status counts.
    - Starts after slice A merges.
-4. Cross-review, Oscar's review, then merge each slice into `feature/hardening`.
+4. Cross-review, Oscar's review, then Claude merges each slice into `feature/hardening`.
 5. Run checks 1-9.
-6. Open the PR into `main` and merge after Oscar's OK. The GHCR build runs.
+6. Claude opens the PR into `main` and merges it after Oscar's OK. The GHCR build runs.
 7. **Claude:** puts the update command and check 10 in T.J.'s Needs-you tray.
 
 ## Known limits (accepted by approving)
