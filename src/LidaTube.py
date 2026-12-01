@@ -427,6 +427,7 @@ class DataHandler:
             grabbed_count = 0
             existing_count = 0
             error_count = 0
+            source_counts = {"youtube": 0, "bandcamp": 0}
             song_links = [x for x in req_album["missing_tracks"] if x["link"] != ""]
             total_req = len(song_links)
             self.general_logger.warning(f"Valid link count of {total_req} for: {artist_str} - {album_name}")
@@ -445,6 +446,7 @@ class DataHandler:
 
                     if os.path.exists(full_file_path_with_ext):
                         existing_count += 1
+                        self._count_link_source(source_counts, song)
                         self.general_logger.warning(f"File Already Exists: {artist_str} - {title_str}")
                     else:
                         try:
@@ -482,6 +484,7 @@ class DataHandler:
                             self.general_logger.warning(f"DL Complete : {link}")
                             _general.add_metadata(self.general_logger, song, req_album, full_file_path_with_ext)
                             grabbed_count += 1
+                            self._count_link_source(source_counts, song)
                             if self.attempt_lidarr_import:
                                 self.attempt_lidarr_song_import(req_album, song, f"{artist_str} - {album_name} - {track_number} - {title_str}.{self.preferred_codec}")
 
@@ -512,6 +515,7 @@ class DataHandler:
                     req_album["status"] = "Download Failed"
                 else:
                     req_album["status"] = "Partially Complete"
+            req_album["status"] += self._source_summary(source_counts)
 
         except Exception as e:
             self.general_logger.error(f"Error Downloading: {str(e)}")
@@ -521,6 +525,16 @@ class DataHandler:
             self.index += 1
             self.percent_completion = 100 * (self.index / len(self.ytdlp_items)) if self.ytdlp_items else 0
             socketio.emit("ytdlp_update", {"status": self.ytdlp_status, "data": self.ytdlp_items, "percent_completion": self.percent_completion})
+
+    def _count_link_source(self, source_counts, song):
+        source = song.get("link_source", "")
+        if source in source_counts:
+            source_counts[source] += 1
+
+    def _source_summary(self, source_counts):
+        labels = {"youtube": "YouTube", "bandcamp": "Bandcamp"}
+        parts = [f"{labels[source]} {count}" for source, count in source_counts.items() if count > 0]
+        return f" ({', '.join(parts)})" if parts else ""
 
     def progress_callback(self, d):
         if self.ytdlp_stop_event.is_set():
