@@ -42,6 +42,7 @@ Certain values can be set via environment variables:
 * __secondary_search__: Method for secondary search (YTS or YTDLP). Defaults to `YTS`.
 * __preferred_codec__: Preferred codec (mp3). Defaults to `mp3`.
 * __attempt_lidarr_import__: Attempt to import each song directly into Lidarr. Defaults to `False`.
+* __bandcamp_fallback__: Search Bandcamp for tracks YouTube can't find. Defaults to `False`. Only runs when `preferred_codec` is `mp3`. Has no effect when `fallback_to_top_result` is `True`.
 
 
 ## Sync Schedule
