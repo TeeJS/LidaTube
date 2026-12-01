@@ -20,6 +20,7 @@ const lidarr_api_key = document.getElementById("lidarr-api-key");
 const sleep_interval = document.getElementById("sleep-interval");
 const sync_schedule = document.getElementById("sync-schedule");
 const minimum_match_ratio = document.getElementById("minimum-match-ratio");
+const bandcamp_fallback = document.getElementById("bandcamp-fallback");
 var socket = io();
 
 lidarr_progress_bar.style.width = "0%";
@@ -102,6 +103,7 @@ config_modal.addEventListener('show.bs.modal', function (event) {
         sleep_interval.value = settings.sleep_interval;
         sync_schedule.value = settings.sync_schedule.join(', ');
         minimum_match_ratio.value = settings.minimum_match_ratio;
+        bandcamp_fallback.checked = settings.bandcamp_fallback;
         socket.off("settings_loaded", handle_settings_loaded);
     }
     socket.on("settings_loaded", handle_settings_loaded);
@@ -113,7 +115,8 @@ save_changes_button.addEventListener("click", () => {
         "lidarr_api_key": lidarr_api_key.value,
         "sleep_interval": sleep_interval.value,
         "sync_schedule": sync_schedule.value,
-        "minimum_match_ratio": minimum_match_ratio.value
+        "minimum_match_ratio": minimum_match_ratio.value,
+        "bandcamp_fallback": bandcamp_fallback.checked
     });
     save_message.style.display = "block";
     setTimeout(function () {

@@ -17,6 +17,12 @@ import _matcher
 import _general
 import tempfile
 
+BANDCAMP_SEARCH_URL = "https://bandcamp.com/api/bcsearch_public_api/1/autocomplete_elastic"
+# Bandcamp serves a "Client Challenge" page when a browser User-Agent arrives with a non-browser
+# TLS fingerprint, and yt-dlp then needs curl_cffi impersonation. An honest, non-browser
+# User-Agent gets the normal page, so all Bandcamp requests identify as LidaTube.
+BANDCAMP_HEADERS = {"User-Agent": "LidaTube (+https://github.com/TeeJS/LidaTube)"}
+
 
 class DataHandler:
     def __init__(self):
@@ -70,6 +76,7 @@ class DataHandler:
             "secondary_search": "YTS",
             "preferred_codec": "mp3",
             "attempt_lidarr_import": False,
+            "bandcamp_fallback": False,
         }
 
         # Load settings from environmental variables (which take precedence) over the configuration file.
@@ -93,6 +100,8 @@ class DataHandler:
         self.preferred_codec = os.environ.get("preferred_codec", "")
         attempt_lidarr_import = os.environ.get("attempt_lidarr_import", "")
         self.attempt_lidarr_import = attempt_lidarr_import.lower() == "true" if attempt_lidarr_import != "" else ""
+        bandcamp_fallback = os.environ.get("bandcamp_fallback", "")
+        self.bandcamp_fallback = bandcamp_fallback.lower() == "true" if bandcamp_fallback != "" else ""
 
         # Load variables from the configuration file if not set by environmental variables.
         try:
@@ -137,6 +146,7 @@ class DataHandler:
                         "secondary_search": self.secondary_search,
                         "preferred_codec": self.preferred_codec,
                         "attempt_lidarr_import": self.attempt_lidarr_import,
+                        "bandcamp_fallback": self.bandcamp_fallback,
                     },
                     json_file,
                     indent=4,
@@ -267,6 +277,7 @@ class DataHandler:
                             "track_id": track["id"],
                             "link": "",
                             "title_of_link": "",
+                            "link_source": "",
                         }
                         req_album["missing_tracks"].append(new_item)
 
@@ -461,7 +472,10 @@ class DataHandler:
                                     },
                                 ],
                             }
-                            if self.cookies_path:
+                            if song.get("link_source") == "bandcamp":
+                                # Honest User-Agent; no cookies are ever sent to Bandcamp.
+                                ydl_opts["http_headers"] = BANDCAMP_HEADERS
+                            elif self.cookies_path:
                                 ydl_opts["cookiefile"] = self.cookies_path
                             yt_downloader = yt_dlp.YoutubeDL(ydl_opts)
                             yt_downloader.download([link])
@@ -556,8 +570,71 @@ class DataHandler:
                     self.general_logger.warning(f'Not all tracks found, searching again: {req_album["artist"]} - {req_album["album_name"]}')
                     self._get_song_links_secondary(req_album, artist, cleaned_artist)
 
+            # Bandcamp fallback: only for tracks YouTube could not supply, and only when enabled.
+            if self.bandcamp_fallback and not self.ytdlp_stop_event.is_set():
+                if any(x["link"] == "" for x in req_album["missing_tracks"]):
+                    if self.preferred_codec == "mp3":
+                        self._get_bandcamp_links(req_album, artist, album_name, cleaned_artist, cleaned_album)
+                    else:
+                        self.general_logger.warning(f'Bandcamp fallback skipped (preferred_codec is {self.preferred_codec}, Bandcamp only offers 128 kbps MP3): {req_album["artist"]} - {req_album["album_name"]}')
+
+            for track in req_album["missing_tracks"]:
+                if track["link"] != "":
+                    self.general_logger.warning(f'Link source {track.get("link_source", "")}: {req_album["artist"]} - {track["track_title"]}')
+
         except Exception as e:
             self.general_logger.error(f"Error in Link Finder: {str(e)}")
+
+    def _get_bandcamp_links(self, req_album, artist, album_name, cleaned_artist, cleaned_album):
+        try:
+            self.general_logger.warning(f'Searching Bandcamp for: {req_album["artist"]} - {req_album["album_name"]}')
+            payload = {"search_text": f"{artist} {album_name}", "search_filter": "a", "full_page": False, "fan_id": None}
+            response = requests.post(BANDCAMP_SEARCH_URL, json=payload, headers=BANDCAMP_HEADERS, timeout=30)
+            response.raise_for_status()
+            results = response.json().get("auto", {}).get("results", []) or []
+
+            # Adapt Bandcamp results to the shape album_matcher expects (it skips artists[0]).
+            candidates = []
+            for result in results:
+                url = result.get("item_url_path", "")
+                if result.get("type") != "a" or not url.startswith("https://"):
+                    continue
+                candidates.append({"type": "Album", "title": result.get("name", ""), "artists": [{"name": ""}, {"name": result.get("band_name", "")}], "url": url})
+
+            album_match = _matcher.album_matcher(self.minimum_match_ratio, artist, album_name, cleaned_artist, cleaned_album, candidates)
+            if not album_match:
+                self.general_logger.warning(f'No matching Bandcamp album for: {req_album["artist"]} - {req_album["album_name"]}')
+                return
+            if self.ytdlp_stop_event.is_set():
+                return
+
+            ydl_opts = {"quiet": True, "no_warnings": True, "ignoreerrors": True, "http_headers": BANDCAMP_HEADERS, "logger": self.general_logger}
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                album_info = ydl.extract_info(album_match["url"], download=False)
+
+            # Tracks without a stream (Bandcamp "file": null) have no formats and are never linked.
+            streamable_tracks = [e for e in (album_info or {}).get("entries") or [] if e and e.get("formats")]
+            self.general_logger.warning(f'Bandcamp album {album_match["url"]} has {len(streamable_tracks)} streamable tracks')
+
+            for missing_track in req_album["missing_tracks"]:
+                if self.ytdlp_stop_event.is_set():
+                    return
+                if missing_track["link"] != "":
+                    continue
+                missing_track_title = _general.string_cleaner(missing_track["track_title"])
+                for track in streamable_tracks:
+                    track_title = track.get("track") or track.get("title") or ""
+                    if fuzz.ratio(_general.string_cleaner(track_title), missing_track_title) > 90:
+                        missing_track["link"] = track.get("webpage_url") or track.get("original_url")
+                        missing_track["title_of_link"] = track_title
+                        missing_track["link_source"] = "bandcamp"
+                        break
+
+            number_of_links = len([x for x in req_album["missing_tracks"] if x.get("link_source") == "bandcamp"])
+            self.general_logger.warning(f'Bandcamp supplied {number_of_links} tracks for: {req_album["artist"]} - {req_album["album_name"]}')
+
+        except Exception as e:
+            self.general_logger.error(f"Error in Bandcamp Search: {str(e)}")
 
     def _get_song_links_secondary(self, req_album, artist, cleaned_artist):
         try:
@@ -574,10 +651,12 @@ class DataHandler:
                     if song_match:
                         missing_track["link"] = f'https://www.youtube.com/watch?v={song_match["videoId"]}'
                         missing_track["title_of_link"] = song_match["title"]
+                        missing_track["link_source"] = "youtube"
                     elif self.fallback_to_top_result:
                         if search_results:
                             missing_track["link"] = f'https://www.youtube.com/watch?v={search_results[0]["videoId"]}'
                             missing_track["title_of_link"] = search_results[0]["title"]
+                            missing_track["link_source"] = "youtube"
                     else:
                         song_title = missing_track["track_title"]
                         search_results = self._yt_search(query_text)
@@ -586,9 +665,11 @@ class DataHandler:
                             if self.secondary_search == "YTS":
                                 missing_track["link"] = song_match["link"]
                                 missing_track["title_of_link"] = song_match["title"]
+                                missing_track["link_source"] = "youtube"
                             elif self.secondary_search == "YTDLP":
                                 missing_track["link"] = song_match["webpage_url"]
                                 missing_track["title_of_link"] = song_match["title"]
+                                missing_track["link_source"] = "youtube"
 
             number_of_links = len([x["link"] for x in req_album["missing_tracks"] if x["link"] != ""])
             self.general_logger.warning(f'Found {number_of_links} of the missing {len(req_album["missing_tracks"])} tracks: {req_album["artist"]} - {req_album["album_name"]}')
@@ -613,11 +694,13 @@ class DataHandler:
                     if song_match:
                         missing_track["link"] = f'https://www.youtube.com/watch?v={song_match["videoId"]}'
                         missing_track["title_of_link"] = song_match["title"]
+                        missing_track["link_source"] = "youtube"
 
                     elif self.fallback_to_top_result:
                         if search_results:
                             missing_track["link"] = f'https://www.youtube.com/watch?v={search_results[0]["videoId"]}'
                             missing_track["title_of_link"] = search_results[0]["title"]
+                            missing_track["link_source"] = "youtube"
 
         except Exception as e:
             self.general_logger.error(f"Error in Song Search: {str(e)}")
@@ -642,6 +725,7 @@ class DataHandler:
                         if fuzz.ratio(song_title, missing_track_title) > 90:
                             missing_track["link"] = f'https://www.youtube.com/watch?v={track["videoId"]}'
                             missing_track["title_of_link"] = track["title"]
+                            missing_track["link_source"] = "youtube"
                             break
 
             elif self.fallback_to_top_result:
@@ -658,6 +742,7 @@ class DataHandler:
                             if fuzz.ratio(song_title, missing_track_title) > 90:
                                 missing_track["link"] = f'https://www.youtube.com/watch?v={track["videoId"]}'
                                 missing_track["title_of_link"] = track["title"]
+                                missing_track["link_source"] = "youtube"
                                 break
                 else:
                     self.general_logger.warning(f'No search results for album: {req_album["artist"]} - {req_album["album_name"]}')
@@ -739,6 +824,8 @@ class DataHandler:
             self.sleep_interval = float(data["sleep_interval"])
             self.minimum_match_ratio = float(data["minimum_match_ratio"])
             self.sync_schedule = self.parse_sync_schedule(data["sync_schedule"])
+            bandcamp_fallback_val = data.get("bandcamp_fallback", self.bandcamp_fallback)
+            self.bandcamp_fallback = bandcamp_fallback_val is True or bandcamp_fallback_val == "true"
 
         except Exception as e:
             self.general_logger.error(f"Failed to update settings: {str(e)}")
@@ -766,6 +853,7 @@ class DataHandler:
             "sleep_interval": self.sleep_interval,
             "sync_schedule": self.sync_schedule,
             "minimum_match_ratio": self.minimum_match_ratio,
+            "bandcamp_fallback": self.bandcamp_fallback,
         }
         socketio.emit("settings_loaded", data)
 
