@@ -1,13 +1,15 @@
+import base64
 import logging
 import os
 import json
+import secrets
 import threading
 import requests
 import time
 from datetime import datetime
 import youtubesearchpython
 from ytmusicapi import YTMusic
-from flask import Flask, render_template
+from flask import Flask, render_template, request
 from flask_socketio import SocketIO
 import yt_dlp
 import concurrent.futures
@@ -22,6 +24,8 @@ BANDCAMP_SEARCH_URL = "https://bandcamp.com/api/bcsearch_public_api/1/autocomple
 # Strict matching length tolerances (charter section D): a starting point, checked on real albums before merge.
 STRICT_TOLERANCE_SECONDS = 8
 STRICT_TOLERANCE_VIDEO_SECONDS = 15
+# Mask for secret values in settings (charter E, A1).
+SECRET_MASK = "****"
 # Bandcamp serves a "Client Challenge" page when a browser User-Agent arrives with a non-browser
 # TLS fingerprint, and yt-dlp then needs curl_cffi impersonation. An honest, non-browser
 # User-Agent gets the normal page, so all Bandcamp requests identify as LidaTube.
@@ -211,8 +215,9 @@ class DataHandler:
                 if self.lidarr_stop_event.is_set():
                     return
                 endpoint = f"{self.lidarr_address}/api/v1/wanted/missing?includeArtist=true"
-                params = {"apikey": self.lidarr_api_key, "page": page}
-                response = requests.get(endpoint, params=params, timeout=self.lidarr_api_timeout)
+                params = {"page": page}
+                headers = {"X-Api-Key": self.lidarr_api_key}
+                response = requests.get(endpoint, params=params, headers=headers, timeout=self.lidarr_api_timeout)
                 if response.status_code == 200:
                     wanted_missing_albums = response.json()
                     if not wanted_missing_albums["records"]:
@@ -271,9 +276,10 @@ class DataHandler:
     def get_missing_tracks_for_album(self, req_album):
         self.general_logger.warning(f'Reading Missing Track list of {req_album["artist"]} - {req_album["album_name"]} from Lidarr API')
         endpoint = f"{self.lidarr_address}/api/v1/track"
-        params = {"apikey": self.lidarr_api_key, "albumId": req_album["album_id"]}
+        params = {"albumId": req_album["album_id"]}
+        headers = {"X-Api-Key": self.lidarr_api_key}
         try:
-            response = requests.get(endpoint, params=params, timeout=self.lidarr_api_timeout)
+            response = requests.get(endpoint, params=params, headers=headers, timeout=self.lidarr_api_timeout)
             if response.status_code == 200:
                 tracks = response.json()
                 track_count = len(tracks)
@@ -468,11 +474,13 @@ class DataHandler:
                     else:
                         try:
                             temp_dir = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+                            # B2: escape literal % as %% for yt-dlp's output template.
+                            safe_file_name = file_name.replace("%", "%%")
                             ydl_opts = {
                                 "logger": self.general_logger,
                                 "ffmpeg_location": "/usr/bin/ffmpeg",
                                 "format": "bestaudio",
-                                "outtmpl": f"{file_name}.%(ext)s",
+                                "outtmpl": f"{safe_file_name}.%(ext)s",
                                 "paths": {"home": self.download_folder, "temp": temp_dir.name},
                                 "quiet": False,
                                 "progress_hooks": [self.progress_callback],
@@ -496,8 +504,21 @@ class DataHandler:
                                 ydl_opts["http_headers"] = BANDCAMP_HEADERS
                             elif self.cookies_path:
                                 ydl_opts["cookiefile"] = self.cookies_path
-                            yt_downloader = yt_dlp.YoutubeDL(ydl_opts)
-                            yt_downloader.download([link])
+
+                            # Use slice A's unified back-off sessions.
+                            backoff_session = self.bandcamp_backoff if song.get("link_source") == "bandcamp" else self.youtube_backoff
+
+                            def _download():
+                                yt_downloader = yt_dlp.YoutubeDL(ydl_opts)
+                                yt_downloader.download([link])
+
+                            try:
+                                backoff_session.run(_download)
+                            except _backoff.BackoffExhausted:
+                                raise
+                            except _backoff.BackoffStopped:
+                                raise
+
                             self.general_logger.warning(f"DL Complete : {link}")
                             _general.add_metadata(self.general_logger, song, req_album, full_file_path_with_ext)
                             grabbed_count += 1
@@ -509,6 +530,10 @@ class DataHandler:
                             if self.ytdlp_stop_event.is_set():
                                 return
 
+                        except _backoff.BackoffExhausted:
+                            raise
+                        except _backoff.BackoffStopped:
+                            raise
                         except Exception as e:
                             self.general_logger.error(f"Error downloading song: {link}. Error message: {e}")
                             error_count += 1
@@ -902,11 +927,19 @@ class DataHandler:
 
     def update_settings(self, data):
         try:
-            self.lidarr_address = data["lidarr_address"]
-            self.lidarr_api_key = data["lidarr_api_key"]
-            self.sleep_interval = float(data["sleep_interval"])
-            self.minimum_match_ratio = float(data["minimum_match_ratio"])
-            self.sync_schedule = self.parse_sync_schedule(data["sync_schedule"])
+            if "lidarr_address" in data:
+                self.lidarr_address = data["lidarr_address"]
+            # A1: blank key field leaves the stored key unchanged; mask is ignored.
+            if "lidarr_api_key" in data:
+                api_key = data["lidarr_api_key"]
+                if api_key and api_key != SECRET_MASK:
+                    self.lidarr_api_key = api_key
+            if "sleep_interval" in data:
+                self.sleep_interval = float(data["sleep_interval"])
+            if "minimum_match_ratio" in data:
+                self.minimum_match_ratio = float(data["minimum_match_ratio"])
+            if "sync_schedule" in data:
+                self.sync_schedule = self.parse_sync_schedule(data["sync_schedule"])
             bandcamp_fallback_val = data.get("bandcamp_fallback", self.bandcamp_fallback)
             self.bandcamp_fallback = bandcamp_fallback_val is True or bandcamp_fallback_val == "true"
             strict_matching_val = data.get("strict_matching", self.strict_matching)
@@ -934,19 +967,88 @@ class DataHandler:
     def load_settings(self):
         data = {
             "lidarr_address": self.lidarr_address,
-            "lidarr_api_key": self.lidarr_api_key,
+            "lidarr_api_key": SECRET_MASK if self.lidarr_api_key else "",
             "sleep_interval": self.sleep_interval,
             "sync_schedule": self.sync_schedule,
             "minimum_match_ratio": self.minimum_match_ratio,
             "bandcamp_fallback": self.bandcamp_fallback,
             "strict_matching": self.strict_matching,
+            "cookies_uploaded": self.cookies_path is not None,
         }
-        socketio.emit("settings_loaded", data)
+        socketio.emit("settings_loaded", data, to=request.sid)
+
+    def upload_cookies(self, file_bytes: bytes) -> str:
+        """E: validate and atomically write a YouTube cookies file.
+
+        Returns a success or error message.
+        """
+        MAX_SIZE = 1 * 1024 * 1024  # 1 MB
+        if not file_bytes:
+            return "Error: empty file"
+        if len(file_bytes) > MAX_SIZE:
+            return "Error: file exceeds 1 MB limit"
+
+        try:
+            text = file_bytes.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            return "Error: file is not valid UTF-8"
+
+        lines = text.strip().splitlines()
+        # Exact Netscape cookie header
+        if not lines or lines[0] not in ("# Netscape HTTP Cookie File", "# HTTP Cookie File"):
+            return "Error: missing Netscape cookie header"
+
+        # Count cookie lines: exactly 7 tab-separated fields
+        # #HttpOnly_ lines are real cookies in yt-dlp's format; skip in count but preserve in file
+        cookie_count = 0
+        for line in lines:
+            if not line.strip():
+                continue
+            if line.startswith("#"):
+                continue  # comment or #HttpOnly_ line, preserve but don't count
+            fields = line.split("\t")
+            if len(fields) != 7:
+                return "Error: malformed cookie line (expected exactly 7 tab-separated fields)"
+            cookie_count += 1
+
+        if cookie_count == 0:
+            return "Error: no cookies found in file"
+
+        # Atomic write with restrictive permissions
+        target = os.path.join(self.config_folder, "cookies.txt")
+        tmp_fd, tmp_path = tempfile.mkstemp(dir=self.config_folder, suffix=".tmp")
+        try:
+            with os.fdopen(tmp_fd, "w") as tmp_file:
+                tmp_file.write(text)
+            os.chmod(tmp_path, 0o600)
+            os.replace(tmp_path, target)
+        except Exception as e:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+            return f"Error writing cookies file: {e}"
+
+        self.cookies_path = target
+        self.general_logger.warning(f"Cookies file uploaded ({cookie_count} cookies)")
+        return f"Success: {cookie_count} cookies saved"
+
+    def delete_cookies(self) -> str:
+        """E: Delete the YouTube cookies file."""
+        if not self.cookies_path or not os.path.exists(self.cookies_path):
+            return "Error: no cookies file to delete"
+        try:
+            os.unlink(self.cookies_path)
+        except Exception as e:
+            return f"Error deleting cookies file: {e}"
+        self.cookies_path = None
+        self.general_logger.warning("Cookies file deleted")
+        return "Success: cookies file deleted"
 
 
 app = Flask(__name__)
-app.secret_key = "secret_key"
-socketio = SocketIO(app)
+app.secret_key = secrets.token_hex(32)
+socketio = SocketIO(app, max_http_buffer_size=2_000_000)
 data_handler = DataHandler()
 
 
@@ -1006,6 +1108,30 @@ def load_settings():
 def update_settings(data):
     data_handler.update_settings(data)
     data_handler.save_config_to_file()
+
+
+@socketio.on("upload_cookies")
+def upload_cookies(data):
+    """E: YouTube cookies file upload over Socket.IO (not HTTP route).
+
+    Receives the file contents as a base64-encoded string in data["contents"].
+    """
+    try:
+        file_bytes = base64.b64decode(data["contents"])
+    except Exception as e:
+        socketio.emit("cookies_upload_result", {"status": "error", "message": f"Error decoding file: {e}"}, to=request.sid)
+        return
+    result = data_handler.upload_cookies(file_bytes)
+    status = "ok" if result.startswith("Success") else "error"
+    socketio.emit("cookies_upload_result", {"status": status, "message": result, "present": data_handler.cookies_path is not None}, to=request.sid)
+
+
+@socketio.on("delete_cookies")
+def delete_cookies():
+    """E: Delete the YouTube cookies file."""
+    result = data_handler.delete_cookies()
+    status = "ok" if result.startswith("Success") else "error"
+    socketio.emit("cookies_upload_result", {"status": status, "message": result, "present": data_handler.cookies_path is not None}, to=request.sid)
 
 
 if __name__ == "__main__":
