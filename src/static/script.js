@@ -144,11 +144,12 @@ function handle_cookies_result(data) {
     if (data.status === "ok") {
         cookies_status.classList.add("text-success");
         cookies_status.classList.remove("text-danger");
+        // Refresh the badge from the server after a successful upload or delete
+        socket.emit("load_settings");
     } else {
         cookies_status.classList.add("text-danger");
         cookies_status.classList.remove("text-success");
     }
-    socket.off("cookies_upload_result", handle_cookies_result);
 }
 
 upload_cookies_btn.addEventListener('click', () => {
@@ -159,6 +160,12 @@ upload_cookies_btn.addEventListener('click', () => {
         return;
     }
     const file = cookies_upload.files[0];
+    if (file.size > 1024 * 1024) {
+        cookies_status.textContent = "File exceeds 1 MB limit";
+        cookies_status.classList.add("text-danger");
+        cookies_status.classList.remove("text-success");
+        return;
+    }
     const reader = new FileReader();
     reader.onload = (e) => {
         // e.target.result is a data URL; extract the base64 part
@@ -171,6 +178,9 @@ upload_cookies_btn.addEventListener('click', () => {
 });
 
 delete_cookies_btn.addEventListener('click', () => {
+    if (!confirm("Delete the cookies file?")) {
+        return;
+    }
     cookies_status.textContent = "Deleting...";
     cookies_status.className = "form-text";
     socket.emit("delete_cookies");

@@ -24,6 +24,8 @@ BANDCAMP_SEARCH_URL = "https://bandcamp.com/api/bcsearch_public_api/1/autocomple
 # Strict matching length tolerances (charter section D): a starting point, checked on real albums before merge.
 STRICT_TOLERANCE_SECONDS = 8
 STRICT_TOLERANCE_VIDEO_SECONDS = 15
+# Mask for secret values in settings (charter E, A1).
+SECRET_MASK = "****"
 # Bandcamp serves a "Client Challenge" page when a browser User-Agent arrives with a non-browser
 # TLS fingerprint, and yt-dlp then needs curl_cffi impersonation. An honest, non-browser
 # User-Agent gets the normal page, so all Bandcamp requests identify as LidaTube.
@@ -926,9 +928,9 @@ class DataHandler:
     def update_settings(self, data):
         try:
             self.lidarr_address = data["lidarr_address"]
-            # A1: blank key field leaves the stored key unchanged; mask "****" is ignored.
+            # A1: blank key field leaves the stored key unchanged; mask is ignored.
             api_key = data["lidarr_api_key"]
-            if api_key and api_key != "****":
+            if api_key and api_key != SECRET_MASK:
                 self.lidarr_api_key = api_key
             self.sleep_interval = float(data["sleep_interval"])
             self.minimum_match_ratio = float(data["minimum_match_ratio"])
@@ -960,7 +962,7 @@ class DataHandler:
     def load_settings(self):
         data = {
             "lidarr_address": self.lidarr_address,
-            "lidarr_api_key": "****" if self.lidarr_api_key else "",
+            "lidarr_api_key": SECRET_MASK if self.lidarr_api_key else "",
             "sleep_interval": self.sleep_interval,
             "sync_schedule": self.sync_schedule,
             "minimum_match_ratio": self.minimum_match_ratio,
@@ -982,7 +984,7 @@ class DataHandler:
             return "Error: file exceeds 1 MB limit"
 
         try:
-            text = file_bytes.decode("utf-8")
+            text = file_bytes.decode("utf-8-sig")
         except UnicodeDecodeError:
             return "Error: file is not valid UTF-8"
 
@@ -1041,7 +1043,7 @@ class DataHandler:
 
 app = Flask(__name__)
 app.secret_key = secrets.token_hex(32)
-socketio = SocketIO(app)
+socketio = SocketIO(app, max_http_buffer_size=2_000_000)
 data_handler = DataHandler()
 
 
