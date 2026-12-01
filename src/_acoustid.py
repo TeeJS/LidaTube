@@ -50,20 +50,29 @@ def fingerprint(path, fpcalc="fpcalc"):
         raise AcoustIDError(f"fpcalc failed: {type(e).__name__}") from e
 
 
+# One throttle for the whole process: albums can download in parallel (thread_limit > 1),
+# and each check builds its own Client, so the limit must not live on the Client.
+_throttle_lock = threading.Lock()
+_last_request = 0.0
+
+
+def _throttle():
+    global _last_request
+    with _throttle_lock:
+        wait = _last_request + MIN_SECONDS_BETWEEN_REQUESTS - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
+        _last_request = time.monotonic()
+
+
 class Client:
     def __init__(self, app_key, user_key, post=requests.post):
         self._app_key = app_key
         self._user_key = user_key
         self._post = post
-        self._lock = threading.Lock()
-        self._last_request = 0.0
 
     def _throttle(self):
-        with self._lock:
-            wait = self._last_request + MIN_SECONDS_BETWEEN_REQUESTS - time.monotonic()
-            if wait > 0:
-                time.sleep(wait)
-            self._last_request = time.monotonic()
+        _throttle()
 
     def lookup(self, duration, fp):
         """Return AcoustID's result list. Both keys go in the POST body, never in the URL.

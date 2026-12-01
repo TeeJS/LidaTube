@@ -114,6 +114,13 @@ class TestClient(unittest.TestCase):
         self.assertTrue(sleep.called)
         self.assertGreater(sleep.call_args.args[0], 0.2)
 
+    def test_throttle_shared_across_clients(self):
+        post = mock.MagicMock(return_value=FakeResponse(_ok([])))
+        with mock.patch.object(_acoustid.time, "sleep") as sleep:
+            _acoustid.Client("A", "U", post=post).lookup(200, "FP")
+            _acoustid.Client("A", "U", post=post).lookup(200, "FP")
+        self.assertTrue(sleep.called)
+
 
 class TestFingerprint(unittest.TestCase):
     def test_runs_fpcalc_with_argument_list(self):
