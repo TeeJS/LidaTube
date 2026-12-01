@@ -70,6 +70,7 @@ class DataHandler:
             "secondary_search": "YTS",
             "preferred_codec": "mp3",
             "attempt_lidarr_import": False,
+            "bandcamp_fallback": False,
         }
 
         # Load settings from environmental variables (which take precedence) over the configuration file.
@@ -93,6 +94,8 @@ class DataHandler:
         self.preferred_codec = os.environ.get("preferred_codec", "")
         attempt_lidarr_import = os.environ.get("attempt_lidarr_import", "")
         self.attempt_lidarr_import = attempt_lidarr_import.lower() == "true" if attempt_lidarr_import != "" else ""
+        bandcamp_fallback = os.environ.get("bandcamp_fallback", "")
+        self.bandcamp_fallback = bandcamp_fallback.lower() == "true" if bandcamp_fallback != "" else ""
 
         # Load variables from the configuration file if not set by environmental variables.
         try:
@@ -137,6 +140,7 @@ class DataHandler:
                         "secondary_search": self.secondary_search,
                         "preferred_codec": self.preferred_codec,
                         "attempt_lidarr_import": self.attempt_lidarr_import,
+                        "bandcamp_fallback": self.bandcamp_fallback,
                     },
                     json_file,
                     indent=4,
@@ -739,6 +743,8 @@ class DataHandler:
             self.sleep_interval = float(data["sleep_interval"])
             self.minimum_match_ratio = float(data["minimum_match_ratio"])
             self.sync_schedule = self.parse_sync_schedule(data["sync_schedule"])
+            bandcamp_fallback_val = data.get("bandcamp_fallback", self.bandcamp_fallback)
+            self.bandcamp_fallback = bandcamp_fallback_val is True or bandcamp_fallback_val == "true"
 
         except Exception as e:
             self.general_logger.error(f"Failed to update settings: {str(e)}")
@@ -766,6 +772,7 @@ class DataHandler:
             "sleep_interval": self.sleep_interval,
             "sync_schedule": self.sync_schedule,
             "minimum_match_ratio": self.minimum_match_ratio,
+            "bandcamp_fallback": self.bandcamp_fallback,
         }
         socketio.emit("settings_loaded", data)
 
