@@ -66,7 +66,7 @@ def _throttle():
 
 
 class Client:
-    def __init__(self, app_key, user_key, post=requests.post):
+    def __init__(self, app_key, user_key, post=None):
         self._app_key = app_key
         self._user_key = user_key
         self._post = post
@@ -89,7 +89,8 @@ class Client:
             "meta": "recordings",
             "format": "json",
         }
-        response = self._post(LOOKUP_URL, data=data, timeout=LOOKUP_TIMEOUT_SECONDS)
+        post = self._post or requests.post  # looked up at call time, so tests can patch requests.post
+        response = post(LOOKUP_URL, data=data, timeout=LOOKUP_TIMEOUT_SECONDS)
         if response.status_code == 429:
             response.raise_for_status()
         try:

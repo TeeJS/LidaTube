@@ -26,6 +26,18 @@ import _backoff  # noqa: E402
 
 os.chdir(_CWD)
 
+_NETWORK_GUARD = mock.patch("requests.sessions.Session.request", side_effect=RuntimeError("network blocked in tests"))
+
+
+def setUpModule():
+    # Any request a test forgets to fake fails loudly instead of reaching the internet.
+    _NETWORK_GUARD.start()
+
+
+def tearDownModule():
+    _NETWORK_GUARD.stop()
+
+
 MBID = "8f3471b5-7e6a-48da-86a9-c1c07a0f47ae"
 OTHER_MBID = "11111111-2222-3333-4444-555555555555"
 
@@ -226,6 +238,10 @@ class TestDataHandlerCheck(unittest.TestCase):
         self.assertEqual((self.h.acoustid_app_key, self.h.acoustid_user_key), ("APPKEY", "USERKEY"))
         self.h.update_settings({**base, "acoustid_app_key": "NEWAPP", "acoustid_user_key": "NEWUSER"})
         self.assertEqual((self.h.acoustid_app_key, self.h.acoustid_user_key), ("NEWAPP", "NEWUSER"))
+
+    def test_network_guard_is_active(self):
+        with self.assertRaises(RuntimeError):
+            requests.post(_acoustid.LOOKUP_URL, data={})
 
     def test_status_summary_counts_rejects(self):
         self.assertEqual(self.h._source_summary({"youtube": 9, "bandcamp": 1}, 1), " (YouTube 9, Bandcamp 1, rejected 1)")
