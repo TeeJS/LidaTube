@@ -1,6 +1,6 @@
 # Charter: LidaTube hardening
 
-Status: **draft rev 4 (team-written), waiting for AGREE from Ernie, Bert and Oscar. T.J. (#26): coding starts once all three agree** · 2026-11-30 · Repo: TeeJS/LidaTube · Branch: `feature/hardening`
+Status: **shipped 2026-12-01 (PR #10, main 444ba72), running on Unraid. Final album check (check 10) not reported yet.** · Repo: TeeJS/LidaTube
 
 The earlier Bandcamp charter (done, shipped 2026-11-30) is in git history at commit `c74641c`. Line numbers below are from `main` at `c74641c`.
 
