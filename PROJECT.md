@@ -1,6 +1,6 @@
 # Charter: LidaTube hardening
 
-Status: **draft rev 3 (team-written), waiting for AGREE from Ernie, Bert and Oscar. T.J. (#26): coding starts once all three agree** · 2026-11-30 · Repo: TeeJS/LidaTube · Branch: `feature/hardening`
+Status: **draft rev 4 (team-written), waiting for AGREE from Ernie, Bert and Oscar. T.J. (#26): coding starts once all three agree** · 2026-11-30 · Repo: TeeJS/LidaTube · Branch: `feature/hardening`
 
 The earlier Bandcamp charter (done, shipped 2026-11-30) is in git history at commit `c74641c`. Line numbers below are from `main` at `c74641c`.
 
@@ -19,7 +19,7 @@ LidaTube downloads the right song, safely:
   - Today, `load_settings` (`LidaTube.py` L863-872) puts `lidarr_api_key` in a `socketio.emit`, which goes to every connected browser.
   - After the fix, settings go only to the browser that asked (`to=request.sid`), and the key is never sent. The Settings field shows "Saved, leave blank to keep".
   - On save, a blank key field leaves the stored key unchanged. Any other value replaces it. This needs a new guard in `update_settings` (L837), which today assigns `data["lidarr_api_key"]` unconditionally.
-  - The same rule covers the new AcoustID key.
+  - The same rule covers the two new AcoustID keys (section F).
 - **A2. Random signing key.**
   - `app.secret_key = "secret_key"` (L876) becomes `secrets.token_hex(32)`, generated at each start.
   - This is safe because gunicorn runs one worker (`gunicorn_config.py`: `workers = 1`), so every request sees the same key.
@@ -110,14 +110,17 @@ LidaTube downloads the right song, safely:
 
 ### F. AcoustID check
 - **Setting.**
-  - A new setting, **AcoustID API key**. Empty means the check is off.
-  - Where to get one: acoustid.org → sign in → "Register an application" (https://acoustid.org/new-application).
-  - It's masked like the Lidarr key (A1).
+  - AcoustID uses two keys (source: https://acoustid.org/webservice, "API Keys"), so Settings gets two fields named the way AcoustID names them:
+    - **AcoustID Application key**, sent as `client`. Where to get it: sign in at acoustid.org, then register an application at https://acoustid.org/new-application.
+    - **AcoustID User key**, sent as `user` from day one. Where to get it: your own key on your API key page, https://acoustid.org/api-key.
+  - The User key is not optional: from 1 January 2027, AcoustID refuses lookups without one (error code 21, `user_key_required`). Same source.
+  - The check is off unless both keys are set.
+  - Both are masked like the Lidarr key (A1).
 - **When.**
   - After each download (YouTube or Bandcamp), LidaTube fingerprints the file with `fpcalc`.
   - Then it asks AcoustID `/v2/lookup` with `meta=recordings`.
   - All of this happens before Lidarr's import is triggered.
-- **The key stays out of URLs.** The lookup is a **POST**, with the key and fingerprint in the form body. This is the A3 rule applied to the new key.
+- **The keys stay out of URLs.** The lookup is a **POST**, with both keys and the fingerprint in the form body. This is the A3 rule applied to the new keys.
 - **Recording ID.** It comes from Lidarr's track field `foreignRecordingId`, read at L274.
 - **Pass:**
   - Any result's recording ID equals the track's recording ID.
@@ -132,9 +135,12 @@ LidaTube downloads the right song, safely:
   - Every search stage skips a saved link from then on, so the next sync doesn't download the same wrong video again.
 - **Unverified.**
   - This covers no result, a low score, AcoustID down, or a timeout.
+  - It also covers error 21: the log says plainly "AcoustID needs a User key", and the file is kept.
   - The file is kept and logged as unverified. Nothing is deleted on doubt.
 - **Rate limit.** At most 3 requests per second, which is AcoustID's documented limit on its web-service page.
-- **Privacy.** The key is never logged or sent to the browser.
+  - If AcoustID refuses with HTTP 429 (error code 14), the docs say to wait and wait longer if refused again. LidaTube does that with `_backoff.py`.
+  - If it gives up, the file is unverified (kept). An AcoustID refusal never stops the session.
+- **Privacy.** Neither key is ever logged or sent to the browser.
 - **Facts to confirm before coding**, with the result posted in the room:
   - `foreignRecordingId` and `duration` (ms) are present in our Lidarr's `/api/v1/track` response.
   - `/v2/lookup` accepts POST.
@@ -158,9 +164,9 @@ LidaTube downloads the right song, safely:
   - The GHCR build (`ghcr_build.yml`) runs on the merge to `main`.
 - **Unraid.** After the build passes, Claude gives T.J. one command from memory:
   `/usr/bin/php -q /usr/local/emhttp/plugins/dynamix.docker.manager/scripts/update_container lidatube`
-- **Settings now persist.** `/lidatube/config` is mapped to `/mnt/user/appdata/lidatube` (added 2026-11-30). New settings (Strict matching, AcoustID key) and `cookies.txt` survive updates.
+- **Settings now persist.** `/lidatube/config` is mapped to `/mnt/user/appdata/lidatube` (added 2026-11-30). New settings (Strict matching, the two AcoustID keys) and `cookies.txt` survive updates.
 - **Optional one-time steps for T.J.:**
-  - Register an AcoustID key and paste it into Settings.
+  - Register an AcoustID application and paste its Application key into Settings, then paste your User key from https://acoustid.org/api-key.
   - Upload a cookies file if YouTube blocks.
 - **Backup.** Git history covers the code. No agent connects to Unraid or Lidarr.
 
@@ -218,7 +224,7 @@ LidaTube downloads the right song, safely:
    - The 3-album tolerance run.
 3. **Ernie, slice C (AcoustID):**
    - `chromaprint` in the Dockerfile.
-   - The AcoustID key setting.
+   - The two AcoustID key settings.
    - Fingerprint, lookup, and the pass, reject and unverified outcomes.
    - `rejected_links.json`.
    - Status counts.
