@@ -1,6 +1,6 @@
 # Charter: Bandcamp fallback for LidaTube
 
-Status: **revision 2, awaiting T.J.'s go-ahead to start coding** · 2026-11-30 · Repo: TeeJS/LidaTube (fork of TheWicklowWolf/LidaTube)
+Status: **revision 3, awaiting T.J.'s answers and go-ahead** · 2026-11-30 · Repo: TeeJS/LidaTube (fork of TheWicklowWolf/LidaTube)
 
 Revision 2 adds the agent-room plan review (Ernie, Bert, Oscar) and the coordinator's rulings on open questions #50 and #56.
 
@@ -9,9 +9,10 @@ When YouTube can't find a missing Lidarr track, LidaTube searches Bandcamp by it
 
 ## 2. What would be wrong if it shipped "working" without it
 - **Strict matching.** The Bandcamp album must pass `_matcher.album_matcher` (artist + album) against `minimum_match_ratio`. Tracks on that album are then mapped with the same `fuzz.ratio > 90` that `_get_album_links` already uses. If Bandcamp's result shape doesn't fit `album_matcher`, a Bandcamp-specific comparator goes in `_matcher.py`, reusing the same ratio math and `minimum_match_ratio`. No new thresholds. "Use top result" (`fallback_to_top_result`) never applies to Bandcamp.
-- **Album match required.** Bandcamp fills tracks only when the album matched. There is no single-track search.
+- **Fill the holes, keep partial albums (T.J.).** Bandcamp runs for every track still missing after YouTube, whether YouTube found none of the album or most of it. Every track Bandcamp can supply is downloaded, even if the album is still incomplete afterwards. A partial album beats nothing. The Bandcamp album must be the same release (album match). It doesn't need to have every track.
+- **No song-by-song search (T.J.).** If Bandcamp doesn't have the album, Bandcamp is skipped for that album. The album existing on Bandcamp is the threshold.
 - **Off by default.** `bandcamp_fallback` defaults to `False`, and an unset env var means off (same pattern as `attempt_lidarr_import`). When it's off, no Bandcamp code runs, because the guard sits at the call site.
-- **No fake quality.** Bandcamp runs only when `preferred_codec` is `mp3`. With any other codec it is skipped with a log line, because transcoding a 128 kbps MP3 to FLAC, Opus or M4A would fake quality.
+- **No fake quality (confirmed by T.J.).** Bandcamp runs only when `preferred_codec` is `mp3`. With any other codec it is skipped with a log line, because transcoding a 128 kbps MP3 to FLAC, Opus or M4A would fake quality.
 - **Lidarr picks the files up.** Bandcamp downloads use the same path, name, tags and embedded cover art (yt-dlp `EmbedThumbnail`) as YouTube downloads, so the library scan and the optional import work unchanged.
 
 ## 3. Off-limits as workarounds
