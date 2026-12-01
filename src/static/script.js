@@ -21,6 +21,13 @@ const sleep_interval = document.getElementById("sleep-interval");
 const sync_schedule = document.getElementById("sync-schedule");
 const minimum_match_ratio = document.getElementById("minimum-match-ratio");
 const bandcamp_fallback = document.getElementById("bandcamp-fallback");
+const strict_matching = document.getElementById("strict-matching");
+const acoustid_app_key = document.getElementById("acoustid-app-key");
+const acoustid_user_key = document.getElementById("acoustid-user-key");
+const cookies_upload = document.getElementById("cookies-upload");
+const upload_cookies_btn = document.getElementById("upload-cookies-btn");
+const delete_cookies_btn = document.getElementById("delete-cookies-btn");
+const cookies_status = document.getElementById("cookies-status");
 var socket = io();
 
 lidarr_progress_bar.style.width = "0%";
@@ -104,6 +111,17 @@ config_modal.addEventListener('show.bs.modal', function (event) {
         sync_schedule.value = settings.sync_schedule.join(', ');
         minimum_match_ratio.value = settings.minimum_match_ratio;
         bandcamp_fallback.checked = settings.bandcamp_fallback;
+        strict_matching.checked = settings.strict_matching;
+        acoustid_app_key.value = settings.acoustid_app_key;
+        acoustid_user_key.value = settings.acoustid_user_key;
+        if (settings.cookies_uploaded) {
+            cookies_status.textContent = "Cookies file: present";
+            cookies_status.classList.add("text-success");
+            cookies_status.classList.remove("text-danger");
+        } else {
+            cookies_status.textContent = "Cookies file: none";
+            cookies_status.className = "form-text text-muted";
+        }
         socket.off("settings_loaded", handle_settings_loaded);
     }
     socket.on("settings_loaded", handle_settings_loaded);
@@ -116,13 +134,64 @@ save_changes_button.addEventListener("click", () => {
         "sleep_interval": sleep_interval.value,
         "sync_schedule": sync_schedule.value,
         "minimum_match_ratio": minimum_match_ratio.value,
-        "bandcamp_fallback": bandcamp_fallback.checked
+        "bandcamp_fallback": bandcamp_fallback.checked,
+        "strict_matching": strict_matching.checked,
+        "acoustid_app_key": acoustid_app_key.value,
+        "acoustid_user_key": acoustid_user_key.value
     });
     save_message.style.display = "block";
     setTimeout(function () {
         save_message.style.display = "none";
     }, 1000);
 });
+
+function handle_cookies_result(data) {
+    if (data.status === "ok") {
+        cookies_status.textContent = data.present ? "Cookies file: present" : "Cookies file: none";
+        cookies_status.classList.add("text-success");
+        cookies_status.classList.remove("text-danger");
+    } else {
+        cookies_status.textContent = data.message;
+        cookies_status.classList.add("text-danger");
+        cookies_status.classList.remove("text-success");
+    }
+}
+
+upload_cookies_btn.addEventListener('click', () => {
+    if (!cookies_upload.files || !cookies_upload.files[0]) {
+        cookies_status.textContent = "Please select a cookies file first";
+        cookies_status.classList.add("text-danger");
+        cookies_status.classList.remove("text-success");
+        return;
+    }
+    const file = cookies_upload.files[0];
+    if (file.size > 1024 * 1024) {
+        cookies_status.textContent = "File exceeds 1 MB limit";
+        cookies_status.classList.add("text-danger");
+        cookies_status.classList.remove("text-success");
+        return;
+    }
+    const reader = new FileReader();
+    reader.onload = (e) => {
+        // e.target.result is a data URL; extract the base64 part
+        const base64 = e.target.result.split(',')[1];
+        cookies_status.textContent = "Uploading...";
+        cookies_status.className = "form-text";
+        socket.emit("upload_cookies", { contents: base64 });
+    };
+    reader.readAsDataURL(file);
+});
+
+delete_cookies_btn.addEventListener('click', () => {
+    if (!confirm("Delete the cookies file?")) {
+        return;
+    }
+    cookies_status.textContent = "Deleting...";
+    cookies_status.className = "form-text";
+    socket.emit("delete_cookies");
+});
+
+socket.on("cookies_upload_result", handle_cookies_result);
 
 start_ytdlp.addEventListener('click', function () {
     start_ytdlp.disabled = true;
@@ -203,8 +272,8 @@ socket.on("ytdlp_update", (response) => {
         var cell_item = row.insertCell(0);
         var cell_item_status = row.insertCell(1);
 
-        cell_item.innerHTML = `${entry.artist} - ${entry.album_name}`;
-        cell_item_status.innerHTML = entry.status;
+        cell_item.textContent = `${entry.artist} - ${entry.album_name}`;
+        cell_item_status.textContent = entry.status;
         cell_item_status.classList.add("text-center");
     });
     var percent_completion = response.percent_completion;
