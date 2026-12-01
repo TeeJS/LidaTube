@@ -22,6 +22,8 @@ const sync_schedule = document.getElementById("sync-schedule");
 const minimum_match_ratio = document.getElementById("minimum-match-ratio");
 const bandcamp_fallback = document.getElementById("bandcamp-fallback");
 const strict_matching = document.getElementById("strict-matching");
+const acoustid_app_key = document.getElementById("acoustid-app-key");
+const acoustid_user_key = document.getElementById("acoustid-user-key");
 const cookies_upload = document.getElementById("cookies-upload");
 const upload_cookies_btn = document.getElementById("upload-cookies-btn");
 const delete_cookies_btn = document.getElementById("delete-cookies-btn");
@@ -110,6 +112,8 @@ config_modal.addEventListener('show.bs.modal', function (event) {
         minimum_match_ratio.value = settings.minimum_match_ratio;
         bandcamp_fallback.checked = settings.bandcamp_fallback;
         strict_matching.checked = settings.strict_matching;
+        acoustid_app_key.value = settings.acoustid_app_key;
+        acoustid_user_key.value = settings.acoustid_user_key;
         if (settings.cookies_uploaded) {
             cookies_status.textContent = "Cookies file: present";
             cookies_status.classList.add("text-success");
@@ -131,7 +135,9 @@ save_changes_button.addEventListener("click", () => {
         "sync_schedule": sync_schedule.value,
         "minimum_match_ratio": minimum_match_ratio.value,
         "bandcamp_fallback": bandcamp_fallback.checked,
-        "strict_matching": strict_matching.checked
+        "strict_matching": strict_matching.checked,
+        "acoustid_app_key": acoustid_app_key.value,
+        "acoustid_user_key": acoustid_user_key.value
     });
     save_message.style.display = "block";
     setTimeout(function () {
