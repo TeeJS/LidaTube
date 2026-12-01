@@ -10,6 +10,7 @@ on:
       - main
     paths-ignore:
       - '**/*.md'
+  workflow_dispatch:
   # The autoupdate job finishes as 'success' even when there's no new yt-dlp version,
   # so this rebuilds the image every night. Accepted: it also picks up base-image security patches.
   # workflow_run checks out main HEAD by default, so the build includes the bump commit.
@@ -21,7 +22,7 @@ on:
 jobs:
   build-ghcr-image:
     runs-on: ubuntu-latest
-    if: github.event_name == 'push' || github.event.conclusion == 'success'
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
 
     steps:
       - name: Checkout
@@ -53,5 +54,9 @@ jobs:
           platforms: linux/amd64,linux/arm64
           file: ./Dockerfile
           push: true
+          build-args: |
+            RELEASE_VERSION=${{ github.sha }}
+          provenance: false
+          sbom: false
           tags: |
             ghcr.io/${{ env.REPO_NAME }}:latest
