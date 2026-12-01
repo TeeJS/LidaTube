@@ -43,6 +43,7 @@ Certain values can be set via environment variables:
 * __preferred_codec__: Preferred codec (mp3). Defaults to `mp3`.
 * __attempt_lidarr_import__: Attempt to import each song directly into Lidarr. Defaults to `False`.
 * __bandcamp_fallback__: Search Bandcamp for tracks YouTube can't find. Defaults to `False`. Only runs when `preferred_codec` is `mp3`. Has no effect when `fallback_to_top_result` is `True`.
+* __strict_matching__: Reject other versions (live, karaoke, cover, instrumental, acoustic, demo, remix, clean, sped up, slowed, nightcore, 8D) unless the Lidarr track or album title has the same word, and reject tracks more than 8 s longer or shorter than Lidarr's length (15 s for plain YouTube videos). Also applies to `fallback_to_top_result`. Defaults to `True`.
 
 
 ## Sync Schedule

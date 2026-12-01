@@ -38,6 +38,59 @@ SONG_KEYWORDS_TO_REMOVE = [
 ]
 
 
+# Version markers (charter rev 4, section D). A candidate whose title has a marker the
+# wanted title does not have is a different version of the song.
+VERSION_MARKERS = [
+    "live",
+    "karaoke",
+    "cover",
+    "instrumental",
+    "acoustic",
+    "demo",
+    "remix",
+    "clean",
+    r"sped\s*up",
+    "slowed",
+    "nightcore",
+    "8d",
+]
+_VERSION_MARKER_PATTERNS = {m: re.compile(r"(?<![a-z0-9])" + m + r"(?![a-z0-9])") for m in VERSION_MARKERS}
+
+
+def version_markers(text):
+    lowered = (text or "").lower()
+    return {m for m, pattern in _VERSION_MARKER_PATTERNS.items() if pattern.search(lowered)}
+
+
+def version_ok(wanted_text, candidate_title):
+    return not (version_markers(candidate_title) - version_markers(wanted_text))
+
+
+def duration_seconds(value):
+    """Seconds from a number or an "m:ss" / "h:mm:ss" string. None when unknown."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, (int, float)):
+        return float(value) if value > 0 else None
+    try:
+        total = 0
+        for part in str(value).strip().split(":"):
+            total = total * 60 + int(part)
+        return float(total) if total > 0 else None
+    except ValueError:
+        return None
+
+
+def length_ok(wanted_ms, candidate_seconds, tolerance_seconds):
+    if not wanted_ms or not candidate_seconds:
+        return True
+    return abs(wanted_ms / 1000 - candidate_seconds) <= tolerance_seconds
+
+
+def candidate_ok(wanted_text, wanted_ms, candidate_title, candidate_duration, tolerance_seconds):
+    return version_ok(wanted_text, candidate_title) and length_ok(wanted_ms, duration_seconds(candidate_duration), tolerance_seconds)
+
+
 def remove_album_keywords(text):
     ret = text
     for keyword in ALBUM_KEYWORDS_TO_REMOVE:
@@ -63,7 +116,7 @@ def album_matcher(minimum_match_ratio, artist, album_name, cleaned_artist, clean
         if item["type"] != item_wanted_type:
             continue
         raw_album_match_ratio = fuzz.ratio(album_name, item["title"])
-        artists_string = "".join([item["artists"][x]["name"] for x in range(1, len(item["artists"]))])
+        artists_string = "".join([x["name"] for x in item["artists"]])
         raw_artist_match_ratio = fuzz.ratio(artist, artists_string)
 
         cleaned_yt_album_name = _general.string_cleaner(item["title"]).lower()
