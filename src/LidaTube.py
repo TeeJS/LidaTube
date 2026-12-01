@@ -18,6 +18,9 @@ import _general
 import tempfile
 
 BANDCAMP_SEARCH_URL = "https://bandcamp.com/api/bcsearch_public_api/1/autocomplete_elastic"
+# Strict matching length tolerances (charter section D): a starting point, checked on real albums before merge.
+STRICT_TOLERANCE_SECONDS = 8
+STRICT_TOLERANCE_VIDEO_SECONDS = 15
 # Bandcamp serves a "Client Challenge" page when a browser User-Agent arrives with a non-browser
 # TLS fingerprint, and yt-dlp then needs curl_cffi impersonation. An honest, non-browser
 # User-Agent gets the normal page, so all Bandcamp requests identify as LidaTube.
@@ -77,6 +80,7 @@ class DataHandler:
             "preferred_codec": "mp3",
             "attempt_lidarr_import": False,
             "bandcamp_fallback": False,
+            "strict_matching": True,
         }
 
         # Load settings from environmental variables (which take precedence) over the configuration file.
@@ -102,6 +106,8 @@ class DataHandler:
         self.attempt_lidarr_import = attempt_lidarr_import.lower() == "true" if attempt_lidarr_import != "" else ""
         bandcamp_fallback = os.environ.get("bandcamp_fallback", "")
         self.bandcamp_fallback = bandcamp_fallback.lower() == "true" if bandcamp_fallback != "" else ""
+        strict_matching = os.environ.get("strict_matching", "")
+        self.strict_matching = strict_matching.lower() == "true" if strict_matching != "" else ""
 
         # Load variables from the configuration file if not set by environmental variables.
         try:
@@ -147,6 +153,7 @@ class DataHandler:
                         "preferred_codec": self.preferred_codec,
                         "attempt_lidarr_import": self.attempt_lidarr_import,
                         "bandcamp_fallback": self.bandcamp_fallback,
+                        "strict_matching": self.strict_matching,
                     },
                     json_file,
                     indent=4,
@@ -278,6 +285,9 @@ class DataHandler:
                             "link": "",
                             "title_of_link": "",
                             "link_source": "",
+                            "duration_ms": track.get("duration") or 0,
+                            "recording_id": track.get("foreignRecordingId") or "",
+                            "album_name": req_album["album_name"],
                         }
                         req_album["missing_tracks"].append(new_item)
 
@@ -607,13 +617,13 @@ class DataHandler:
             response.raise_for_status()
             results = response.json().get("auto", {}).get("results", []) or []
 
-            # Adapt Bandcamp results to the shape album_matcher expects (it skips artists[0]).
+            # Adapt Bandcamp results to the shape album_matcher expects.
             candidates = []
             for result in results:
                 url = result.get("item_url_path", "")
                 if result.get("type") != "a" or not url.startswith("https://"):
                     continue
-                candidates.append({"type": "Album", "title": result.get("name", ""), "artists": [{"name": ""}, {"name": result.get("band_name", "")}], "url": url})
+                candidates.append({"type": "Album", "title": result.get("name", ""), "artists": [{"name": result.get("band_name", "")}], "url": url})
 
             album_match = _matcher.album_matcher(self.minimum_match_ratio, artist, album_name, cleaned_artist, cleaned_album, candidates)
             if not album_match:
@@ -638,6 +648,8 @@ class DataHandler:
                 missing_track_title = _general.string_cleaner(missing_track["track_title"])
                 for track in streamable_tracks:
                     track_title = track.get("track") or track.get("title") or ""
+                    if not self._strict_ok(missing_track, track_title, track.get("duration"), STRICT_TOLERANCE_SECONDS):
+                        continue
                     if fuzz.ratio(_general.string_cleaner(track_title), missing_track_title) > 90:
                         missing_track["link"] = track.get("webpage_url") or track.get("original_url")
                         missing_track["title_of_link"] = track_title
@@ -650,6 +662,22 @@ class DataHandler:
         except Exception as e:
             self.general_logger.error(f"Error in Bandcamp Search: {str(e)}")
 
+    def _strict_ok(self, missing_track, candidate_title, candidate_duration, tolerance_seconds):
+        """Strict matching (charter section D): reject other versions and wrong lengths."""
+        if not self.strict_matching:
+            return True
+        # Markers in the album name count as wanted too, so a live album accepts live tracks.
+        wanted_text = f'{missing_track["track_title"]} {missing_track.get("album_name", "")}'
+        return _matcher.candidate_ok(wanted_text, missing_track.get("duration_ms", 0), candidate_title, candidate_duration, tolerance_seconds)
+
+    def _strict_filter(self, missing_track, search_results, tolerance_seconds):
+        if not self.strict_matching or not search_results:
+            return search_results
+        kept = [r for r in search_results if self._strict_ok(missing_track, r.get("title", ""), r.get("duration_seconds") or r.get("duration"), tolerance_seconds)]
+        if len(kept) != len(search_results):
+            self.general_logger.warning(f'Strict matching rejected {len(search_results) - len(kept)} of {len(search_results)} results for: {missing_track["artist"]} - {missing_track["track_title"]}')
+        return kept
+
     def _get_song_links_secondary(self, req_album, artist, cleaned_artist):
         try:
             ytmusic = YTMusic()
@@ -661,6 +689,7 @@ class DataHandler:
                     cleaned_song_title = _general.string_cleaner(song_title).lower()
                     query_text = f'{missing_track["artist"]} - {missing_track["track_title"]}'
                     search_results = ytmusic.search(query=query_text, filter="songs", limit=20)
+                    search_results = self._strict_filter(missing_track, search_results, STRICT_TOLERANCE_SECONDS)
                     song_match = _matcher.song_matcher(self.minimum_match_ratio, artist, cleaned_artist, song_title, cleaned_song_title, search_results)
                     if song_match:
                         missing_track["link"] = f'https://www.youtube.com/watch?v={song_match["videoId"]}'
@@ -674,6 +703,7 @@ class DataHandler:
                     else:
                         song_title = missing_track["track_title"]
                         search_results = self._yt_search(query_text)
+                        search_results = self._strict_filter(missing_track, search_results, STRICT_TOLERANCE_VIDEO_SECONDS)
                         song_match = _matcher.song_matcher_yt(self.minimum_match_ratio, query_text, search_results)
                         if song_match:
                             if self.secondary_search == "YTS":
@@ -704,6 +734,7 @@ class DataHandler:
 
                     query_text = f'{missing_track["artist"]} - {missing_track["track_title"]}'
                     search_results = ytmusic.search(query=query_text, filter="songs", limit=5)
+                    search_results = self._strict_filter(missing_track, search_results, STRICT_TOLERANCE_SECONDS)
                     song_match = _matcher.song_matcher(self.minimum_match_ratio, artist, cleaned_artist, song_title, cleaned_song_title, search_results)
                     if song_match:
                         missing_track["link"] = f'https://www.youtube.com/watch?v={song_match["videoId"]}'
@@ -736,6 +767,8 @@ class DataHandler:
                     for missing_track in req_album["missing_tracks"]:
                         missing_track_title = _general.string_cleaner(missing_track["track_title"])
                         song_title = _general.string_cleaner(track["title"])
+                        if not self._strict_ok(missing_track, track["title"], track.get("duration_seconds"), STRICT_TOLERANCE_SECONDS):
+                            continue
                         if fuzz.ratio(song_title, missing_track_title) > 90:
                             missing_track["link"] = f'https://www.youtube.com/watch?v={track["videoId"]}'
                             missing_track["title_of_link"] = track["title"]
@@ -753,6 +786,8 @@ class DataHandler:
                         for missing_track in req_album["missing_tracks"]:
                             missing_track_title = _general.string_cleaner(missing_track["track_title"])
                             song_title = _general.string_cleaner(track["title"])
+                            if not self._strict_ok(missing_track, track["title"], track.get("duration_seconds"), STRICT_TOLERANCE_SECONDS):
+                                continue
                             if fuzz.ratio(song_title, missing_track_title) > 90:
                                 missing_track["link"] = f'https://www.youtube.com/watch?v={track["videoId"]}'
                                 missing_track["title_of_link"] = track["title"]
@@ -840,6 +875,8 @@ class DataHandler:
             self.sync_schedule = self.parse_sync_schedule(data["sync_schedule"])
             bandcamp_fallback_val = data.get("bandcamp_fallback", self.bandcamp_fallback)
             self.bandcamp_fallback = bandcamp_fallback_val is True or bandcamp_fallback_val == "true"
+            strict_matching_val = data.get("strict_matching", self.strict_matching)
+            self.strict_matching = strict_matching_val is True or strict_matching_val == "true"
 
         except Exception as e:
             self.general_logger.error(f"Failed to update settings: {str(e)}")
@@ -868,6 +905,7 @@ class DataHandler:
             "sync_schedule": self.sync_schedule,
             "minimum_match_ratio": self.minimum_match_ratio,
             "bandcamp_fallback": self.bandcamp_fallback,
+            "strict_matching": self.strict_matching,
         }
         socketio.emit("settings_loaded", data)
 
