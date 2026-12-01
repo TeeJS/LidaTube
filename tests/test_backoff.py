@@ -66,7 +66,14 @@ class TestBackoffSession(unittest.TestCase):
     def test_classification_requests_http_error(self):
         class FakeResponse:
             status_code = 429
-        exc = Exception("HTTP Error 429")
+        exc = Exception("429 Client Error")
+        exc.response = FakeResponse()
+        self.assertTrue(self.session.is_rate_limit_error(exc))
+
+    def test_classification_requests_429_no_message(self):
+        class FakeResponse:
+            status_code = 429
+        exc = Exception("")
         exc.response = FakeResponse()
         self.assertTrue(self.session.is_rate_limit_error(exc))
 

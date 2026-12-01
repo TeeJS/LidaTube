@@ -34,8 +34,11 @@ class BackoffSession:
     def exhausted(self):
         return self._consecutive >= self.MAX_ATTEMPTS
 
-    def wait(self):
+    def wait(self, exc: Exception = None):
         """Wait with exponential back-off after a rate-limit trigger.
+
+        Args:
+            exc: The exception that triggered the back-off, logged for context.
 
         Raises BackoffExhausted if the session has already given up.
         Raises BackoffStopped if the user pressed Stop during the wait.
@@ -47,9 +50,14 @@ class BackoffSession:
 
         self._consecutive += 1
         wait_time = min(self.INITIAL_WAIT * (2 ** (self._consecutive - 1)), self.MAX_WAIT)
-        self._logger.warning(
-            f"Back-off trigger {self._consecutive}/{self.MAX_ATTEMPTS}, waiting {wait_time}s"
-        )
+        if exc is not None:
+            self._logger.warning(
+                f"Back-off trigger {self._consecutive}/{self.MAX_ATTEMPTS}, waiting {wait_time}s ({exc})"
+            )
+        else:
+            self._logger.warning(
+                f"Back-off trigger {self._consecutive}/{self.MAX_ATTEMPTS}, waiting {wait_time}s"
+            )
         stopped = self._stop_event.wait(wait_time)
         if stopped:
             raise BackoffStopped("Back-off wait interrupted by Stop")
@@ -104,7 +112,7 @@ class BackoffSession:
                 raise
             except Exception as exc:
                 if self.is_rate_limit_error(exc):
-                    self.wait()
+                    self.wait(exc)
                 else:
                     raise
 
