@@ -111,7 +111,7 @@ config_modal.addEventListener('show.bs.modal', function (event) {
         bandcamp_fallback.checked = settings.bandcamp_fallback;
         strict_matching.checked = settings.strict_matching;
         if (settings.cookies_uploaded) {
-            cookies_status.textContent = "Cookies file saved";
+            cookies_status.textContent = "Cookies file: present";
             cookies_status.classList.add("text-success");
             cookies_status.classList.remove("text-danger");
         } else {
@@ -140,13 +140,12 @@ save_changes_button.addEventListener("click", () => {
 });
 
 function handle_cookies_result(data) {
-    cookies_status.textContent = data.message;
     if (data.status === "ok") {
+        cookies_status.textContent = data.present ? "Cookies file: present" : "Cookies file: none";
         cookies_status.classList.add("text-success");
         cookies_status.classList.remove("text-danger");
-        // Refresh the badge from the server after a successful upload or delete
-        socket.emit("load_settings");
     } else {
+        cookies_status.textContent = data.message;
         cookies_status.classList.add("text-danger");
         cookies_status.classList.remove("text-success");
     }

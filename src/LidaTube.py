@@ -1118,7 +1118,7 @@ def upload_cookies(data):
         return
     result = data_handler.upload_cookies(file_bytes)
     status = "ok" if result.startswith("Success") else "error"
-    socketio.emit("cookies_upload_result", {"status": status, "message": result}, to=request.sid)
+    socketio.emit("cookies_upload_result", {"status": status, "message": result, "present": data_handler.cookies_path is not None}, to=request.sid)
 
 
 @socketio.on("delete_cookies")
@@ -1126,7 +1126,7 @@ def delete_cookies():
     """E: Delete the YouTube cookies file."""
     result = data_handler.delete_cookies()
     status = "ok" if result.startswith("Success") else "error"
-    socketio.emit("cookies_upload_result", {"status": status, "message": result}, to=request.sid)
+    socketio.emit("cookies_upload_result", {"status": status, "message": result, "present": data_handler.cookies_path is not None}, to=request.sid)
 
 
 if __name__ == "__main__":
