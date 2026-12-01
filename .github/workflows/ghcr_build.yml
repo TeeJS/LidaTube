@@ -1,6 +1,7 @@
 name: ghcr-build
 
 permissions:
+  contents: read
   packages: write
 
 on:
