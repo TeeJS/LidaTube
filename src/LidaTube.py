@@ -14,6 +14,7 @@ import concurrent.futures
 import re
 from thefuzz import fuzz
 import _matcher
+import _backoff
 import _general
 import tempfile
 
@@ -47,6 +48,10 @@ class DataHandler:
         self.ytdlp_futures = []
         self.ytdlp_status = "idle"
         self.ytdlp_stop_event = threading.Event()
+        # Back-off (charter section C). One YouTube session shared by every search and download, so 5 triggers in a
+        # row anywhere stop the run. Bandcamp has its own session: giving up there only skips Bandcamp for that album.
+        self.youtube_backoff = _backoff.BackoffSession(self.ytdlp_stop_event, self.general_logger, "YouTube is blocking LidaTube")
+        self.bandcamp_backoff = _backoff.BackoffSession(self.ytdlp_stop_event, self.general_logger, "Bandcamp is refusing requests")
 
         self.ytdlp_in_progress_flag = False
         self.index = 0
@@ -393,6 +398,8 @@ class DataHandler:
             socketio.emit("new_toast_msg", {"title": "Download Queue Updated", "message": "New Items added to Queue"})
 
     def master_queue(self):
+        self.youtube_backoff.success()
+        self.bandcamp_backoff.success()
         try:
             while not self.ytdlp_stop_event.is_set() and self.index < len(self.ytdlp_items):
                 self.ytdlp_status = "running"
@@ -527,6 +534,16 @@ class DataHandler:
                     req_album["status"] = "Partially Complete"
             req_album["status"] += self._source_summary(source_counts)
 
+        except _backoff.BackoffStopped:
+            req_album["status"] = "Download Stopped"
+
+        except _backoff.BackoffExhausted as e:
+            message = "YouTube is blocking LidaTube. Try uploading a cookies file in Settings."
+            self.general_logger.error(f"{message} ({str(e)})")
+            socketio.emit("new_toast_msg", {"title": "YouTube is blocking", "message": message})
+            req_album["status"] = "Stopped: YouTube is blocking"
+            self.ytdlp_stop_event.set()
+
         except Exception as e:
             self.general_logger.error(f"Error Downloading: {str(e)}")
             req_album["status"] = "Download Error"
@@ -606,6 +623,8 @@ class DataHandler:
                 if track["link"] != "":
                     self.general_logger.warning(f'Link source {track.get("link_source", "")}: {req_album["artist"]} - {track["track_title"]}')
 
+        except (_backoff.BackoffExhausted, _backoff.BackoffStopped):
+            raise
         except Exception as e:
             self.general_logger.error(f"Error in Link Finder: {str(e)}")
 
@@ -613,8 +632,7 @@ class DataHandler:
         try:
             self.general_logger.warning(f'Searching Bandcamp for: {req_album["artist"]} - {req_album["album_name"]}')
             payload = {"search_text": f"{artist} {album_name}", "search_filter": "a", "full_page": False, "fan_id": None}
-            response = requests.post(BANDCAMP_SEARCH_URL, json=payload, headers=BANDCAMP_HEADERS, timeout=30)
-            response.raise_for_status()
+            response = self.bandcamp_backoff.run(self._bandcamp_post, payload)
             results = response.json().get("auto", {}).get("results", []) or []
 
             # Adapt Bandcamp results to the shape album_matcher expects.
@@ -634,7 +652,7 @@ class DataHandler:
 
             ydl_opts = {"quiet": True, "no_warnings": True, "ignoreerrors": True, "http_headers": BANDCAMP_HEADERS, "logger": self.general_logger}
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                album_info = ydl.extract_info(album_match["url"], download=False)
+                album_info = self.bandcamp_backoff.run(ydl.extract_info, album_match["url"], download=False)
 
             # Tracks without a stream (Bandcamp "file": null) have no formats and are never linked.
             streamable_tracks = [e for e in (album_info or {}).get("entries") or [] if e and e.get("formats")]
@@ -659,8 +677,17 @@ class DataHandler:
             number_of_links = len([x for x in req_album["missing_tracks"] if x.get("link_source") == "bandcamp"])
             self.general_logger.warning(f'Bandcamp supplied {number_of_links} tracks for: {req_album["artist"]} - {req_album["album_name"]}')
 
+        except _backoff.BackoffStopped:
+            return
+        except _backoff.BackoffExhausted as e:
+            self.general_logger.error(f'Bandcamp skipped for {req_album["artist"]} - {req_album["album_name"]}: {str(e)}')
         except Exception as e:
             self.general_logger.error(f"Error in Bandcamp Search: {str(e)}")
+
+    def _bandcamp_post(self, payload):
+        response = requests.post(BANDCAMP_SEARCH_URL, json=payload, headers=BANDCAMP_HEADERS, timeout=30)
+        response.raise_for_status()
+        return response
 
     def _strict_ok(self, missing_track, candidate_title, candidate_duration, tolerance_seconds):
         """Strict matching (charter section D): reject other versions and wrong lengths."""
@@ -688,7 +715,7 @@ class DataHandler:
                     song_title = missing_track["track_title"]
                     cleaned_song_title = _general.string_cleaner(song_title).lower()
                     query_text = f'{missing_track["artist"]} - {missing_track["track_title"]}'
-                    search_results = ytmusic.search(query=query_text, filter="songs", limit=20)
+                    search_results = self.youtube_backoff.run(ytmusic.search, query=query_text, filter="songs", limit=20)
                     search_results = self._strict_filter(missing_track, search_results, STRICT_TOLERANCE_SECONDS)
                     song_match = _matcher.song_matcher(self.minimum_match_ratio, artist, cleaned_artist, song_title, cleaned_song_title, search_results)
                     if song_match:
@@ -718,6 +745,8 @@ class DataHandler:
             number_of_links = len([x["link"] for x in req_album["missing_tracks"] if x["link"] != ""])
             self.general_logger.warning(f'Found {number_of_links} of the missing {len(req_album["missing_tracks"])} tracks: {req_album["artist"]} - {req_album["album_name"]}')
 
+        except (_backoff.BackoffExhausted, _backoff.BackoffStopped):
+            raise
         except Exception as e:
             self.general_logger.error(f"Error in Secondary Search: {str(e)}")
 
@@ -733,7 +762,7 @@ class DataHandler:
                     cleaned_song_title = _general.string_cleaner(song_title).lower()
 
                     query_text = f'{missing_track["artist"]} - {missing_track["track_title"]}'
-                    search_results = ytmusic.search(query=query_text, filter="songs", limit=5)
+                    search_results = self.youtube_backoff.run(ytmusic.search, query=query_text, filter="songs", limit=5)
                     search_results = self._strict_filter(missing_track, search_results, STRICT_TOLERANCE_SECONDS)
                     song_match = _matcher.song_matcher(self.minimum_match_ratio, artist, cleaned_artist, song_title, cleaned_song_title, search_results)
                     if song_match:
@@ -747,19 +776,21 @@ class DataHandler:
                             missing_track["title_of_link"] = search_results[0]["title"]
                             missing_track["link_source"] = "youtube"
 
+        except (_backoff.BackoffExhausted, _backoff.BackoffStopped):
+            raise
         except Exception as e:
             self.general_logger.error(f"Error in Song Search: {str(e)}")
 
     def _get_album_links(self, req_album, artist, album_name, cleaned_artist, cleaned_album, query_text):
         try:
             ytmusic = YTMusic()
-            search_results = ytmusic.search(query=query_text, filter="albums", limit=10)
+            search_results = self.youtube_backoff.run(ytmusic.search, query=query_text, filter="albums", limit=10)
 
             self.general_logger.warning(f'Searching for Whole Album: {req_album["artist"]} - {req_album["album_name"]}')
             album_match = _matcher.album_matcher(self.minimum_match_ratio, artist, album_name, cleaned_artist, cleaned_album, search_results)
             if album_match:
                 req_album["status"] = "Album Found"
-                album_details = ytmusic.get_album(album_match["browseId"])
+                album_details = self.youtube_backoff.run(ytmusic.get_album, album_match["browseId"])
 
                 for track in album_details["tracks"]:
                     if self.ytdlp_stop_event.is_set():
@@ -778,7 +809,7 @@ class DataHandler:
             elif self.fallback_to_top_result:
                 if search_results:
                     req_album["status"] = "Album Found"
-                    album_details = ytmusic.get_album(search_results[0]["browseId"])
+                    album_details = self.youtube_backoff.run(ytmusic.get_album, search_results[0]["browseId"])
 
                     for track in album_details["tracks"]:
                         if self.ytdlp_stop_event.is_set():
@@ -799,6 +830,8 @@ class DataHandler:
             else:
                 self.general_logger.warning(f'No matching album for: {req_album["artist"]} - {req_album["album_name"]}')
 
+        except (_backoff.BackoffExhausted, _backoff.BackoffStopped):
+            raise
         except Exception as e:
             self.general_logger.error(f"Error in Album Search: {str(e)}")
 
@@ -810,18 +843,19 @@ class DataHandler:
                     "quiet": True,
                 }
                 with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                    search = ydl.extract_info(query_text, download=False)
+                    search = self.youtube_backoff.run(ydl.extract_info, query_text, download=False)
                     search_results = search.get("entries", [])
 
             elif self.secondary_search == "YTS":
-                videos_search = youtubesearchpython.VideosSearch(query_text, limit=10)
-                search_results = videos_search.result()["result"]
+                search_results = self.youtube_backoff.run(lambda: youtubesearchpython.VideosSearch(query_text, limit=10).result()["result"])
 
             if self.ytdlp_stop_event.is_set():
                 return
             else:
                 return search_results
 
+        except (_backoff.BackoffExhausted, _backoff.BackoffStopped):
+            raise
         except Exception as e:
             self.general_logger.error(f"Error in YouTube Search: {str(e)}")
 
