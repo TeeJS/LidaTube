@@ -537,8 +537,9 @@ class DataHandler:
                             backoff_session = self.bandcamp_backoff if song.get("link_source") == "bandcamp" else self.youtube_backoff
 
                             def _download():
-                                yt_downloader = yt_dlp.YoutubeDL(ydl_opts)
-                                yt_downloader.download([link])
+                                # Context manager closes the downloader (upstream #76 memory-leak fix).
+                                with yt_dlp.YoutubeDL(ydl_opts) as yt_downloader:
+                                    yt_downloader.download([link])
 
                             try:
                                 backoff_session.run(_download)
